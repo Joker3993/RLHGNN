@@ -49,6 +49,7 @@ case_id；这里按同一顺序重建，并逐行验证：
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import pickle
 
@@ -269,7 +270,14 @@ def build_manifest_rows(
             )
             cursor += 1
 
-    return rows, {"expected_rows": expected_rows, "mismatches": mismatches, "verification_errors": int(sum(1 - r["verified"] for r in rows))}
+    return rows, {
+        "expected_rows": expected_rows,
+        "mismatches": mismatches,
+        "verification_errors": int(sum(1 - r["verified"] for r in rows)),
+        # 编码是双射，第一遍已完整恢复；导出为 {编码字符串: 活动名}，
+        # 供基线方法（其编码表与 RLHGNN 无关）把预测还原成活动名后统一比较。
+        "encode": dict(encode),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -341,7 +349,6 @@ def build_dataset_manifest(dataset, fold, split, raw_root, strict=True):
     )
     return rows, report
 
-
 def summarise(rows, report):
     counts = {group: 0 for group in GROUP_ORDER}
     for row in rows:
@@ -399,6 +406,12 @@ def main():
         frame = pd.DataFrame(rows)
         csv_path = os.path.join(index_dir, f"{dataset}_fold{args.fold}_{args.split}_manifest.csv")
         frame.to_csv(csv_path, index=False)
+
+        # 编码 -> 活动名。基线方法（MHG/HiGPP/MiTFM）各有自己的枚举表，
+        # 统一到活动名才能做逐前缀比较。
+        map_path = os.path.join(index_dir, f"{dataset}_fold{args.fold}_activity_map.json")
+        with open(map_path, "w", encoding="utf-8") as handle:
+            json.dump({str(code): name for name, code in report["encode"].items()}, handle, ensure_ascii=False, indent=1)
 
         summary = summarise(rows, report)
         summaries.append(summary)
