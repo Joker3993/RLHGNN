@@ -199,9 +199,12 @@ def train_val(args, seed):
     )
 
     num_workers = 0 if os.name == 'nt' else min(args.num_workers, os.cpu_count() or 1)
-    train_loader = GraphDataLoader(dataset_train, batch_size=args.batch_size, shuffle=True, num_workers=num_workers)
-    val_loader = GraphDataLoader(dataset_val, batch_size=args.batch_size, num_workers=num_workers)
-    test_loader = GraphDataLoader(dataset_test, batch_size=args.batch_size, num_workers=num_workers)
+    loader_kwargs = dict(num_workers=num_workers, pin_memory=device.type == 'cuda')
+    if num_workers > 0:
+        loader_kwargs.update(prefetch_factor=3)
+    train_loader = GraphDataLoader(dataset_train, batch_size=args.batch_size, shuffle=True, **loader_kwargs)
+    val_loader = GraphDataLoader(dataset_val, batch_size=args.batch_size, **loader_kwargs)
+    test_loader = GraphDataLoader(dataset_test, batch_size=args.batch_size, **loader_kwargs)
 
     model.to(device)
 
@@ -331,12 +334,13 @@ if __name__ == '__main__':
     seed_list = [133, 188, 456, 789, 1666]
     list_eventlog = [
         'bpi13_closed_problems',
-        'p2p',
+        'bpi13_problems',
+        'OTC',
         'bpi13_incidents',
         'bpi12w_complete',
-        'bpi13_problems',
-        'BPI2020_Prepaid',
+        'p2p',
         'bpi12_all_complete',
+        'BPI2020_Prepaid',
     ]
 
     for eventlog in list_eventlog:
