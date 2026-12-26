@@ -23,6 +23,7 @@ NC='\033[0m' # No Color
 PYTHON="python"
 CONDA_ENV=""
 VERSION_ARGS=()
+SELECTION=()
 LOG_DIR=logs
 SKIP_DATA=false
 SKIP_PRE=false
@@ -41,9 +42,22 @@ while [[ $# -gt 0 ]]; do
             CONDA_ENV="$2"
             shift 2
             ;;
+        --datasets|--seeds)
+            flag="$1"
+            shift
+            if [[ $# -eq 0 || "$1" == --* ]]; then
+                echo "Missing values for $flag" >&2
+                exit 2
+            fi
+            SELECTION+=("$flag")
+            while [[ $# -gt 0 && "$1" != --* ]]; do
+                SELECTION+=("$1")
+                shift
+            done
+            ;;
         --version)
-            if [[ ! "${2:-}" =~ ^v[0-4]$ ]]; then
-                echo "Expected --version v0|v1|v2|v3|v4" >&2
+            if [[ ! "${2:-}" =~ ^v[0-5]$ ]]; then
+                echo "Expected --version v0|v1|v2|v3|v4|v5" >&2
                 exit 2
             fi
             VERSION_ARGS=(--version "$2")
@@ -75,7 +89,9 @@ while [[ $# -gt 0 ]]; do
             echo "选项:"
             echo "  -p, --python PATH     指定 Python 解释器路径 (默认: python)"
             echo "  -e, --conda-env NAME  激活指定 conda 环境"
-            echo "  --version v0..v4     PPO experiment version (stages 3-5)"
+            echo "  --version v0..v5     PPO 实验版本（步骤 2～5）"
+            echo "  --datasets NAME ...  指定数据集"
+            echo "  --seeds N ...        指定随机种子"
             echo "  --skip-data           跳过 data_process.py"
             echo "  --skip-pre            跳过 pre_main.py"
             echo "  --skip-env            跳过 env_train.py"
@@ -171,7 +187,7 @@ mkdir -p "$LOG_DIR"
 # ============================================================
 if [[ "$SKIP_DATA" == false ]]; then
     start_stage "1/5: data_process.py (数据预处理)"
-    if $PYTHON data_process.py 2>&1 | tee "$LOG_DIR/data_process.log"; then
+    if $PYTHON data_process.py "${SELECTION[@]}" 2>&1 | tee "$LOG_DIR/data_process.log"; then
         end_stage 0
     else
         end_stage $?
@@ -188,7 +204,7 @@ fi
 # ============================================================
 if [[ "$SKIP_PRE" == false ]]; then
     start_stage "2/5: pre_main.py (预训练基础 GNN 模型)"
-    if $PYTHON pre_main.py 2>&1 | tee "$LOG_DIR/pre_main.log"; then
+    if $PYTHON pre_main.py "${VERSION_ARGS[@]}" "${SELECTION[@]}" 2>&1 | tee "$LOG_DIR/pre_main.log"; then
         end_stage 0
     else
         end_stage $?
@@ -205,7 +221,7 @@ fi
 # ============================================================
 if [[ "$SKIP_ENV" == false ]]; then
     start_stage "3/5: env_train.py (训练 PPO 决策模型)"
-    if $PYTHON env_train.py "${VERSION_ARGS[@]}" 2>&1 | tee "$LOG_DIR/env_train.log"; then
+    if $PYTHON env_train.py "${VERSION_ARGS[@]}" "${SELECTION[@]}" 2>&1 | tee "$LOG_DIR/env_train.log"; then
         end_stage 0
     else
         end_stage $?
@@ -222,7 +238,7 @@ fi
 # ============================================================
 if [[ "$SKIP_FINAL" == false ]]; then
     start_stage "4/5: final_main.py (训练最终预测模型)"
-    if $PYTHON final_main.py "${VERSION_ARGS[@]}" 2>&1 | tee "$LOG_DIR/final_main.log"; then
+    if $PYTHON final_main.py "${VERSION_ARGS[@]}" "${SELECTION[@]}" 2>&1 | tee "$LOG_DIR/final_main.log"; then
         end_stage 0
     else
         end_stage $?
@@ -239,7 +255,7 @@ fi
 # ============================================================
 if [[ "$SKIP_METRICS" == false ]]; then
     start_stage "5/5: metrics_final.py (计算评估指标)"
-    if $PYTHON metrics_final.py "${VERSION_ARGS[@]}" 2>&1 | tee "$LOG_DIR/metrics_final.log"; then
+    if $PYTHON metrics_final.py "${VERSION_ARGS[@]}" "${SELECTION[@]}" 2>&1 | tee "$LOG_DIR/metrics_final.log"; then
         end_stage 0
     else
         end_stage $?

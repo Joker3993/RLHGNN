@@ -1,5 +1,8 @@
 """Shared CLI and artifact locations for the three PPO pipeline stages."""
 import argparse
+import hashlib
+import math
+from pathlib import Path
 
 import numpy as np
 
@@ -10,7 +13,7 @@ DATASETS = [
     "bpi12w_complete", "p2p", "bpi12_all_complete", "BPI2020_Prepaid",
 ]
 SEEDS = [133, 188, 456, 789, 1666]
-VERSIONS = ["v0", "v1", "v2", "v3", "v4"]
+VERSIONS = ["v0", "v1", "v2", "v3", "v4", "v5"]
 
 
 def add_version_argument(parser):
@@ -18,12 +21,15 @@ def add_version_argument(parser):
                         help="Omit to use the original paths and baseline.")
 
 
-def experiment_args(parser=None):
+def experiment_args(parser=None, allow_training_options=False):
     if parser is None:
         parser = argparse.ArgumentParser()
+    parser.allow_abbrev = False
     add_version_argument(parser)
     parser.add_argument("--datasets", nargs="+", choices=DATASETS, default=DATASETS)
     parser.add_argument("--seeds", nargs="+", type=int, default=SEEDS)
+    if allow_training_options:
+        return parser.parse_known_args()
     return parser.parse_args()
 
 
@@ -103,3 +109,43 @@ def repeat_features(activity):
         np.count_nonzero(activity == activity[-1]) if len(activity) else 0,
         run,
     ]
+
+
+def data_signature(dataset, fold=0):
+    """训练切分与特征映射共同标记模型，防止使用旧的补零图权重。"""
+    root = Path("raw_dir") / f"{dataset}_{fold}"
+    marker = root / "schema.txt"
+    if not marker.is_file() or marker.read_text(encoding="utf8") != "case-temporal-v1":
+        raise RuntimeError(f"请先运行 data_process.py --datasets {dataset} 生成新版数据")
+    digest = hashlib.sha256()
+    for file in [marker, root / "encoding.json", root / f"{dataset}_train.csv"]:
+        with file.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+    return digest.hexdigest()
+
+
+def check_graph_signature(dataset, graph_name):
+    signature = data_signature(dataset)
+    marker = Path("graph_data") / graph_name / "signature.txt"
+    if not marker.exists() or marker.read_text(encoding="utf8") != signature:
+        raise ValueError(f"选图数据与当前切分不匹配，请重新运行 env_train.py ({graph_name})")
+    return signature
+
+
+def pretrain_path(dataset, seed, choice, fold=0):
+    return (Path("Pretrain") / f"action_{choice}_{seed}" / dataset /
+            f"{dataset}_fold{fold}_model.pkl")
+
+
+class CosineSchedule:
+    """SB3 每次 learn 重新计算剩余比例，换算回全局步数后再衰减。"""
+
+    def __init__(self, budget, end_step):
+        self.budget = budget
+        self.end_step = end_step
+
+    def __call__(self, remaining):
+        elapsed = (1 - remaining) * self.end_step
+        progress = min(1.0, max(0.0, elapsed / self.budget))
+        return 0.0005 * (1 + math.cos(math.pi * progress))

@@ -1,13 +1,12 @@
-from rl_experiment import namespace
 import os
 import pickle
 import numpy as np
-from stable_baselines3 import DQN, PPO
+from stable_baselines3 import PPO
 import dgl
 import torch
 from tqdm import tqdm
 from build_graph import build_graph
-from rl_experiment import extract_features
+from rl_experiment import data_signature, extract_features, namespace
 
 
 class final_policy:
@@ -75,7 +74,8 @@ class final_policy:
         val_data = []
         test_data = []
 
-        for type in ["train", "val", "test"]:
+        splits = ["test"] if self.version == "v5" else ["train", "val", "test"]
+        for type in splits:
 
             node_feature = {}
             for name in self.features_name:
@@ -99,9 +99,8 @@ class final_policy:
                 elif type == 'test':
                     test_data.append(data_dict)
 
-        self.device = self.get_device(3)
+        self.device = self.get_device(0)
 
-        # rl_model = DQN.load(f"./RL_model/{eventlog}/DQN_best_model_{fold}", device=self.device)
         if self.model_path is None:
             if self.version:
                 if not self.output_suffix:
@@ -114,36 +113,22 @@ class final_policy:
                 self.model_path = f"./RL_model/{eventlog}/PPO_best_model_{fold}"
         rl_model = PPO.load(self.model_path, device=self.device)
 
-        train_graphs, train_labels, train_actions = self.generate_optimal_graphs(train_data, self.features_name,
-                                                                                 rl_model, self.device)
-        val_graphs, val_labels, val_actions = self.generate_optimal_graphs(val_data, self.features_name, rl_model,
-                                                                           self.device)
-        test_graphs, test_labels, test_actions = self.generate_optimal_graphs(test_data, self.features_name, rl_model,
-                                                                              self.device)
-
-        def print_action_distribution(name, action_counts):
-            total = sum(action_counts)
-            print(f"\n{name} Action Distribution:")
-            for action, count in enumerate(action_counts):
-                percentage = count / total * 100 if total > 0 else 0
-                print(f"  Action {action}: {percentage:.1f}% ({count}/{total})")
-
-        print_action_distribution("Train", train_actions)
-        print_action_distribution("Validation", val_actions)
-        print_action_distribution("Test", test_actions)
-
+        signature = data_signature(eventlog, fold)
+        if getattr(rl_model, "data_signature", None) != signature:
+            raise ValueError("策略权重与当前数据不匹配，请重新训练 PPO。")
         graph_root = f"./graph_data/{namespace(self.version)}{eventlog}_{fold}"
         if self.output_suffix is not None:
             graph_root = f"{graph_root}_{self.output_suffix}"
-
         os.makedirs(graph_root, exist_ok=True)
 
-        dgl.save_graphs(f"{graph_root}/train_graphs",
-                        train_graphs,
-                        {"label": torch.tensor(train_labels)})
-        dgl.save_graphs(f"{graph_root}/val_graphs",
-                        val_graphs,
-                        {"label": torch.tensor(val_labels)})
-        dgl.save_graphs(f"{graph_root}/test_graphs",
-                        test_graphs,
-                        {"label": torch.tensor(test_labels)})
+        marker = os.path.join(graph_root, "signature.txt")
+        with open(marker, "w") as out:
+            out.write("building")
+        datasets = {"train": train_data, "val": val_data, "test": test_data}
+        for split in splits:
+            graphs, labels, counts = self.generate_optimal_graphs(
+                datasets[split], self.features_name, rl_model, self.device)
+            print(f"{split} action counts: {counts}")
+            dgl.save_graphs(f"{graph_root}/{split}_graphs", graphs, {"label": torch.tensor(labels)})
+        with open(marker, "w") as out:
+            out.write(signature)

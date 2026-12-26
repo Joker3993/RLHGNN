@@ -1,4 +1,4 @@
-from rl_experiment import experiment_args, namespace
+from rl_experiment import check_graph_signature, experiment_args, namespace
 
 import argparse
 import copy
@@ -178,6 +178,7 @@ def train_val(args, seed):
     print(
         f"--------------------------------------第{fold}折开始 -------------------------------------------")
 
+    signature = check_graph_signature(args.dataset, dataset_name)
     dataset_train = MyDataset(name=dataset_name, type="train")
     dataset_val = MyDataset(name=dataset_name, type="val")
     dataset_test = MyDataset(name=dataset_name, type="test")
@@ -219,12 +220,12 @@ def train_val(args, seed):
         print("AMP (Automatic Mixed Precision) is enabled.")
 
     # 学习率调度：预热 + 余弦退火（无重启，最终收敛更平稳）
-    warmup_epochs = 5
+    warmup_epochs = min(5, max(1, args.num_epochs - 1))
     scheduler = SequentialLR(
         optimizer,
         schedulers=[
             LinearLR(optimizer, start_factor=0.1, total_iters=warmup_epochs),
-            CosineAnnealingLR(optimizer, T_max=args.num_epochs - warmup_epochs, eta_min=1e-6)
+            CosineAnnealingLR(optimizer, T_max=max(1, args.num_epochs - warmup_epochs), eta_min=1e-6)
         ],
         milestones=[warmup_epochs]
     )
@@ -284,6 +285,7 @@ def train_val(args, seed):
 
     # 加载最优权重后以完整模型形式保存（保持与下游 torch.load 兼容）
     model.load_state_dict(best_state)
+    model.data_signature = signature
     torch.save(model, model_path)
 
     check_model = torch.load(model_path, map_location=device, weights_only=False)
@@ -332,7 +334,10 @@ def set_seed(seed):
 if __name__ == '__main__':
 
 
-    ARGS = experiment_args()
+    ARGS, training_options = experiment_args(allow_training_options=True)
+    if ARGS.version == "v5":
+        print("V5 使用 PPO 评估时冻结的共享 HGNN，跳过最终重训。")
+        raise SystemExit(0)
     seed_list = ARGS.seeds
     list_eventlog = ARGS.datasets
 
@@ -366,7 +371,7 @@ if __name__ == '__main__':
             parser.add_argument("--num-workers", type=int, default=4, help="number of dataloader workers")
             parser.add_argument("--gpu", type=int, default=0, help="gpu")
 
-            args = parser.parse_args([])
+            args = parser.parse_args(training_options)
             args.version = ARGS.version
 
             train_val(args, seed)

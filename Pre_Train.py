@@ -1,17 +1,12 @@
 import argparse
 import copy
 import os
-import pickle
-import random
 
-import numpy as np
 import torch
-import torchvision
 from torch.amp import autocast
 from torch.cuda.amp import GradScaler
 from dgl.dataloading import GraphDataLoader
 from torch import nn, optim
-import matplotlib.pyplot as plt
 
 import warnings
 
@@ -19,6 +14,7 @@ from sklearn.metrics import precision_recall_fscore_support
 from torch.optim.lr_scheduler import LinearLR, SequentialLR, CosineAnnealingLR
 
 from MyDataset import MyDataset
+from rl_experiment import data_signature, pretrain_path
 
 from model.model import HeteroSAGE
 
@@ -178,10 +174,19 @@ class Tran:
         print(
             f"--------------------------------------第{self._fold}折开始 ， 方案 : {self._choice}-------------------------------------------")
 
-        dataset_train = MyDataset(name=args.dataset + "_" + str(self._fold), type="train", choice=self._choice)
-        dataset_val = MyDataset(name=args.dataset + "_" + str(self._fold), type="val", choice=self._choice)
-        dataset_test = MyDataset(name=args.dataset + "_" + str(self._fold), type="test", choice=self._choice)
+        signature = data_signature(args.dataset)
 
+        def load_split(split):
+            name = f"{args.dataset}_{fold}"
+            if self._choice == "shared":
+                # 每个前缀的四张图各出现一次，训练时统一打乱，验证时均衡评估。
+                return torch.utils.data.ConcatDataset([
+                    MyDataset(name=name, type=split, choice=choice) for choice in range(4)
+                ])
+            return MyDataset(name=name, type=split, choice=self._choice)
+
+        dataset_train = load_split("train")
+        dataset_val = load_split("val")
         device = self.get_device(args.gpu)
 
         if device.type == 'cuda':
@@ -203,7 +208,6 @@ class Tran:
             loader_kwargs.update(prefetch_factor=3)
         train_loader = GraphDataLoader(dataset_train, batch_size=args.batch_size, shuffle=True, **loader_kwargs)
         val_loader = GraphDataLoader(dataset_val, batch_size=args.batch_size, **loader_kwargs)
-        test_loader = GraphDataLoader(dataset_test, batch_size=args.batch_size, **loader_kwargs)
 
         model.to(device)
 
@@ -217,12 +221,12 @@ class Tran:
             filter(lambda p: p.requires_grad, model.parameters()), lr=args.lr, weight_decay=args.weight_decay
         )
 
-        warmup_epochs = 5
+        warmup_epochs = min(5, max(1, args.num_epochs - 1))
         scheduler = SequentialLR(
             optimizer,
             schedulers=[
                 LinearLR(optimizer, start_factor=0.1, total_iters=warmup_epochs),
-                CosineAnnealingLR(optimizer, T_max=args.num_epochs - warmup_epochs, eta_min=1e-6)
+                CosineAnnealingLR(optimizer, T_max=max(1, args.num_epochs - warmup_epochs), eta_min=1e-6)
             ],
             milestones=[warmup_epochs]
         )
@@ -262,31 +266,13 @@ class Tran:
 
             scheduler.step()
 
-        path = f"Pretrain/action_{self._choice}_{self._seed}/" + args.dataset
-        if not os.path.exists(path):
-            os.makedirs(path, exist_ok=True)
-
-        model_path = path + '/' + str(args.dataset) + f'_fold{fold}' + '_model.pkl'
-
+        model_path = pretrain_path(args.dataset, self._seed, self._choice)
+        model_path.parent.mkdir(parents=True, exist_ok=True)
+        best_model.data_signature = signature
         torch.save(best_model, model_path)
+        print(f"Best epoch {best_epoch}, validation accuracy {best_val_acc:.4f}")
 
-        # .pkl 里存的是完整模型对象（含 dgl 子模块），必须 weights_only=False，
-        # 否则 PyTorch>=2.6 的默认 weights_only=True 会拒绝还原 dgl.nn.pytorch 的类。
-        check_model = torch.load(model_path, weights_only=False)
-        val_loss, val_accuracy = self.validate(check_model, loss_func, val_loader, device, len(dataset_val))
-        print('-' * 89)
-        print(f'Best_Epoch [{best_epoch:d}/{args.num_epochs}].In best model: Validation Loss: {val_loss:.3f}')
-
-        print('-' * 89)
-        test_loss, test_accuracy = self.test(check_model, loss_func, test_loader, device, len(dataset_test))
-        print(f'Best_Epoch [{best_epoch:d}/{args.num_epochs}].In best model: Test Loss: {test_loss:.3f}')
-        print(
-            f'Best_Epoch [{best_epoch:d}/{args.num_epochs}].In best model: Test average Accuracy:{test_accuracy:.3f}')
-
-        print('-' * 89)
-        print('Training finished.')
-
-    def tran_main(self):
+    def tran_main(self, argv=None):
 
         parser = argparse.ArgumentParser(description='BPIC')
 
@@ -312,6 +298,6 @@ class Tran:
 
         parser.add_argument("--gpu", type=int, default=0, help="gpu")
 
-        args = parser.parse_args()
+        args = parser.parse_args(argv)
 
         self.train_val(args)

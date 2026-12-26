@@ -1,5 +1,3 @@
-from rl_experiment import experiment_args, namespace, routing_metrics
-
 import argparse
 import contextlib
 import math
@@ -16,14 +14,17 @@ from gymnasium import spaces
 import numpy as np
 from sklearn.metrics import f1_score
 
-from stable_baselines3 import PPO  # 改这里
+from stable_baselines3 import PPO
 
 from torch import nn, optim
 
 from build_graph import build_graph
 from final_policy import final_policy
 from reward_table import build_or_load, table_fingerprint
-from rl_experiment import extract_features
+from rl_experiment import (
+    CosineSchedule, data_signature, experiment_args, extract_features,
+    namespace, pretrain_path, routing_metrics,
+)
 
 
 def get_device(gpu):
@@ -125,9 +126,9 @@ class PrefixGraphEnv(gym.Env):
         if correct:
             self.action_performance[action]['correct'] += 1
 
-        if self.version in ("v3", "v4"):
+        if self.version in ("v3", "v4", "v5"):
             reward = -current_loss
-            if self.version == "v4":
+            if self.version in ("v4", "v5"):
                 sample = self.current_prefix_all_attr
                 if self.table is not None:
                     losses = self.table.loss[sample["_tid"]]
@@ -289,7 +290,7 @@ def set_seed(seed):
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
     torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = True
+    torch.backends.cudnn.benchmark = False
 
 
 def verify_reward_table(tables, model_list, device, features_name, splits, k=None):
@@ -420,8 +421,14 @@ if __name__ == '__main__':
     parser.add_argument("--cache-dir", default="reward_cache",
                         help="reward 表的磁盘缓存目录")
     parser.add_argument("--no-cache", action="store_true", help="不读写磁盘缓存")
+    parser.add_argument("--iterations", type=int, default=50)
+    parser.add_argument("--steps", type=int, help="每轮采样步数，按 1024 向上取整")
     ARGS = experiment_args(parser)
+    if ARGS.iterations < 1 or (ARGS.steps is not None and ARGS.steps < 1):
+        parser.error("iterations and steps must be positive")
 
+    if ARGS.verify_sample is not None and ARGS.verify_sample < 1:
+        parser.error("--verify-sample must be positive")
     seed_list = ARGS.seeds
     list_eventlog = ARGS.datasets
     print(f"PPO version: {ARGS.version or 'v0'}")
@@ -455,10 +462,11 @@ if __name__ == '__main__':
             val_data = []
             test_data = []
 
-            path2 = "./raw_dir/" + eventlog + "_" + str(fold) + "/part2"
+            signature = data_signature(eventlog, fold)
 
             for type in ["train", "val", "test"]:
 
+                path2 = os.path.join(path, "part2") if type == "train" else path
                 node_feature = {}
                 for name in features_name:
                     feature_path = os.path.join(path2, name + '_' + str(fold) + f"_{type}.npy")
@@ -484,18 +492,19 @@ if __name__ == '__main__':
 
             device = get_device(0)
 
+            shared = ARGS.version == "v5"
+            choices = ["shared"] if shared else range(4)
+            model_paths = [pretrain_path(eventlog, seed, choice, fold) for choice in choices]
             model_list = []
-            model_paths = []
-            for action in range(4):
-                model_path_1 = f"./Pretrain/action_{action}_{seed}/" + eventlog
-                model_path = model_path_1 + '/' + str(eventlog) + f'_fold{fold}' + '_model.pkl'
-                model_paths.append(model_path)
-
-                # .pkl 里存的是完整模型对象（含 dgl 子模块），必须 weights_only=False，
-                # 否则 PyTorch>=2.6 的默认 weights_only=True 会拒绝还原 dgl.nn.pytorch 的类。
-                GNN_model = torch.load(model_path, map_location=device, weights_only=False)
-                GNN_model.to(device)
-                model_list.append(GNN_model)
+            for checkpoint in model_paths:
+                evaluator = torch.load(checkpoint, map_location=device, weights_only=False)
+                if getattr(evaluator, "data_signature", None) != signature:
+                    raise ValueError(f"预训练权重与当前数据不匹配，请重新预训练 {checkpoint}")
+                evaluator.eval().requires_grad_(False)
+                model_list.append(evaluator)
+            if shared:
+                # 四个动作复用同一实例，推理时直接保存这份冻结权重。
+                model_list = model_list * 4
 
             loss_func = nn.CrossEntropyLoss()
 
@@ -585,11 +594,32 @@ if __name__ == '__main__':
                 optimizer_class=optim.Adam,
             )
 
+            iterations = ARGS.iterations
+            train_size = len(train_data)
+            print(f"训练集大小: {train_size}")
+            if train_size < 3000:
+                initial_steps = 8000
+                final_steps = 4000
+            elif train_size < 20000:
+                initial_steps = 30000
+                final_steps = 15000
+            else:
+                initial_steps = 50000
+                final_steps = 30000
+
+            if ARGS.steps is not None:
+                initial_steps = final_steps = ARGS.steps
+            rollout = 1024
+            initial_steps = math.ceil(initial_steps / rollout) * rollout
+            final_steps = math.ceil(final_steps / rollout) * rollout
+            budget = initial_steps + (iterations - 1) * final_steps
+            learning_rate = CosineSchedule(budget, initial_steps)
+
             model = PPO(
                 "MlpPolicy",
                 train_env,
-                learning_rate=lambda f: 1e-3 * 0.5 * (1 + math.cos(f * math.pi)),  # 余弦退火衰减
-                n_steps=1024,
+                learning_rate=learning_rate,
+                n_steps=rollout,
                 batch_size=128,
                 n_epochs=3,
                 # 一个 reward batch 内的 32 个 trace prefixes 相互独立，
@@ -606,24 +636,12 @@ if __name__ == '__main__':
                 policy_kwargs=policy_kwargs,
             )
 
+            model.data_signature = signature
             model.experiment_version = ARGS.version or "v0"
             best_val_accuracy = -1.0
             patience = 5
             no_improve_epochs = 0
             best_epoch = 0
-
-            iterations = 50
-            train_size = len(train_data)
-            print(f"训练集大小: {train_size}")
-            if train_size < 3000:
-                initial_steps = 8000
-                final_steps = 4000
-            elif train_size < 20000:
-                initial_steps = 30000
-                final_steps = 15000
-            else:
-                initial_steps = 50000
-                final_steps = 30000
 
             model_dir = f"./RL_model/{namespace(ARGS.version)}{eventlog}"
             os.makedirs(model_dir, exist_ok=True)
@@ -637,7 +655,9 @@ if __name__ == '__main__':
                 else:
                     steps = final_steps
 
+                learning_rate.end_step = model.num_timesteps + steps
                 model.learn(total_timesteps=steps, reset_num_timesteps=False, log_interval=100)
+                print(f"Step {model.num_timesteps}, LR {model.policy.optimizer.param_groups[0]['lr']:.7f}")
 
                 if epoch % 10 == 0:
                     print("Train: ")
@@ -669,8 +689,11 @@ if __name__ == '__main__':
             print(f"Best epoch :{best_epoch + 1}")
             print("-----------------训练结束------------------")
 
-            test_env = PrefixGraphEnv(test_data, table=tables.get("test"))
-            model_test = PPO.load(model_path, env=test_env)
+            model_test = PPO.load(model_path, device=device)
+            if shared:
+                output = f"final_train/v5/{eventlog}/seed{seed}"
+                os.makedirs(output, exist_ok=True)
+                torch.save(model_list[0], f"{output}/{eventlog}_fold{fold}_seed{seed}_model.pkl")
 
             print("-----------------开始测试模型------------------")
 

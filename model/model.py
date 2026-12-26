@@ -3,18 +3,13 @@ import pickle
 import dgl
 import dgl.nn.pytorch
 
-import math
 import numpy as np
 import torch
 import torch.nn as nn
+from torch.nn import init
 import torch.nn.functional as F
 
-from dgl import LapPE
-from dgl.nn.pytorch import LapPosEncoder, SAGEConv, GATConv, GatedGraphConv, GINConv, HeteroGraphConv, \
-    GlobalAttentionPooling
-
-import torch
-import torch.nn.init as init
+from dgl.nn.pytorch import HeteroGraphConv, SAGEConv
 
 
 class HeteroSAGE(nn.Module):
