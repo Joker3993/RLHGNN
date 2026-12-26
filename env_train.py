@@ -121,8 +121,19 @@ class PrefixGraphEnv(gym.Env):
         if correct:
             self.action_performance[action]['correct'] += 1
 
-        if self.version == "v3":
+        if self.version in ("v3", "v4"):
             reward = -current_loss
+            if self.version == "v4":
+                sample = self.current_prefix_all_attr
+                if self.table is not None:
+                    losses = self.table.loss[sample["_tid"]]
+                else:
+                    losses = [
+                        current_loss if a == action else
+                        calculate_reward(self.current_prefix, a, sample)[0].item()
+                        for a in range(self.action_space.n)
+                    ]
+                reward += float(np.mean(losses, dtype=np.float64))
             return get_obs(self.current_prefix_all_attr), reward, True, False, {}
 
         self.batch_buffer.append((current_loss, pred, self.current_label))
