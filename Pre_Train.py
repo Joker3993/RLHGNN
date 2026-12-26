@@ -14,6 +14,7 @@ from sklearn.metrics import precision_recall_fscore_support
 from torch.optim.lr_scheduler import LinearLR, SequentialLR, CosineAnnealingLR
 
 from MyDataset import MyDataset
+from utils import progress
 from rl_experiment import add_hgnn_arguments, data_signature, pretrain_path
 
 from model.model import HeteroSAGE
@@ -44,7 +45,7 @@ class Tran:
         total_accuracy = 0
         total_step = 0
 
-        for batch in train_loader:
+        for batch in progress(train_loader, "HGNN 训练 | 批次"):
             batch = [item.to(device) for item in batch]
 
             Positive_graph, labels = batch
@@ -85,7 +86,7 @@ class Tran:
         total_test_step = 0
 
         with torch.inference_mode():
-            for batch in val_loader:
+            for batch in progress(val_loader, "HGNN 验证 | 批次"):
                 batch = [item.to(device) for item in batch]
 
                 Positive_graph, labels = batch
@@ -152,7 +153,7 @@ class Tran:
         return average_loss, average_accuracy
 
     def train_val(self, args):
-        print("start training...")
+        print(f"[HGNN 预训练] {args.dataset} | seed={self._seed} | 方案 {self._choice}", flush=True)
         print("Training with the following arguments:")
         print(f"dataset: {args.dataset}")
         print(f"hidden_dim: {args.hidden_dim}")
@@ -177,6 +178,7 @@ class Tran:
         signature = data_signature(args.dataset)
 
         def load_split(split):
+            print(f"[HGNN] 正在加载 {split} 图数据", flush=True)
             name = f"{args.dataset}_{fold}"
             if self._choice == "shared":
                 # 每个前缀的四张图各出现一次，训练时统一打乱，验证时均衡评估。
@@ -238,7 +240,7 @@ class Tran:
         best_val_acc = 0
 
         for epoch in range(args.num_epochs):
-            print(f"------第{epoch + 1}轮训练开始-----")
+            print(f"[HGNN] {args.dataset} | seed={self._seed} | 第 {epoch + 1}/{args.num_epochs} 轮", flush=True)
 
             train_loss, train_accuracy = self.train(model, train_loader, loss_func, optimizer, device,
                                                     len(dataset_train), scaler,

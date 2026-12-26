@@ -23,6 +23,8 @@ import os
 
 import numpy as np
 
+from utils import progress
+
 # 只要改了"reward 是怎么算的"（evaluate_gnn 的逻辑、loss_func 的类型/超参、
 # build_graph 的语义），就必须把这里 +1，否则旧表会被静默复用。
 # v2: 指纹改为对数据内容做哈希（v1 用的是 label 文件 mtime）。
@@ -186,7 +188,8 @@ def build_reward_table(data, reward_fn, build_fn, n_actions, verbose=True, log_e
     correct = np.zeros((n, n_actions), dtype=bool)
     pred = np.zeros((n, n_actions), dtype=np.int32)
 
-    for i, d in enumerate(data):
+    samples = progress(data, "奖励表 | 样本", every=log_every) if verbose else data
+    for i, d in enumerate(samples):
         for a in range(n_actions):
             graph = build_fn(d, a)
             l, c, p = reward_fn(graph, d, a)
@@ -196,8 +199,6 @@ def build_reward_table(data, reward_fn, build_fn, n_actions, verbose=True, log_e
             pred[i, a] = int(p)
             # 及时释放，避免 4N 张图同时驻留显存
             del graph
-        if verbose and (i + 1) % log_every == 0:
-            print(f"    reward table: {i + 1}/{n} 样本已完成", flush=True)
 
     return RewardTable(loss, correct, pred)
 

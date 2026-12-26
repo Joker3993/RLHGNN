@@ -7,6 +7,8 @@ import numpy as np
 import pandas as pd
 from sklearn.preprocessing import KBinsDiscretizer
 
+from utils import progress
+
 ENCODING_MAP = {"bpi13_closed_problems": "gbk"}
 TIME_FEATURES = ("duration", "start_duration")
 
@@ -87,7 +89,7 @@ def prefix_arrays(frame, columns, width):
     labels = np.empty(count, dtype=np.int64)
     case_ids = []
     offset = 0
-    for case_id, group in frame.groupby("case", sort=True):
+    for case_id, group in progress(frame.groupby("case", sort=True), "提取前缀 | 案例"):
         length = len(group) - 1
         if not length:
             continue

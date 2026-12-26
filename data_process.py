@@ -1,5 +1,6 @@
 """构建统一的无填充图和按案例隔离的训练数据。"""
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 import pandas as pd
@@ -7,10 +8,12 @@ import pandas as pd
 from build_graph import build_graph
 from ProcessEventlog_one_graph import ENCODING_MAP, PreProcess, prefix_arrays, save_metadata
 from rl_experiment import experiment_args
+from utils import progress
 
 
 def save_split(root, split, frame, columns, width, build_graphs=True):
     root.mkdir(parents=True, exist_ok=True)
+    print(f"[预处理] {root}/{split}", flush=True)
     arrays, labels, case_ids = prefix_arrays(frame, columns, width)
     for name, data in {**arrays, "label": labels, "case_id": case_ids}.items():
         np.save(root / f"{name}_0_{split}.npy", data)
@@ -22,9 +25,11 @@ def save_split(root, split, frame, columns, width, build_graphs=True):
 
     for action in range(4):
         graphs = []
-        for index, prefix in enumerate(arrays["activity"]):
+        label = f"构图 | {root}/{split} | 方案 {action}"
+        for index, prefix in enumerate(progress(arrays["activity"], label)):
             attrs = {name: arrays[name][index] for name in columns}
             graphs.append(build_graph(prefix, action, attrs, columns))
+        print(f"[{label}] 正在保存 {len(graphs)} 张图", flush=True)
         dgl.save_graphs(str(root / f"Positive_graph_{split}_choice_{action}"),
                         graphs, {"labels": torch.as_tensor(labels)})
 
@@ -60,4 +65,7 @@ def save_dataset(dataset, parts, frames, columns, config):
 
 if __name__ == "__main__":
     for dataset in experiment_args().datasets:
+        start = perf_counter()
+        print(f"[预处理] 开始读取 {dataset}", flush=True)
         save_dataset(dataset, *PreProcess(dataset).prepare())
+        print(f"[预处理] {dataset} 完成，耗时 {perf_counter() - start:.1f}s", flush=True)

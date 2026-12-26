@@ -1,5 +1,20 @@
 import numpy as np
 import math
+import time
+
+
+def progress(items, label, *, every=None):
+    """按完成量报告进度。每隔约 20 秒或达到指定条数时更新。"""
+    total = len(items)
+    start = last = time.monotonic()
+    print(f"[{label}] 共 {total}", flush=True)
+    for done, item in enumerate(items, 1):
+        yield item
+        now = time.monotonic()
+        if now - last >= 20 or (every and done % every == 0) or (done == total and last != start):
+            print(f"[{label}] {done}/{total}  已用 {now - start:.1f}s", flush=True)
+            last = now
+
 
 def encode_map(input_array):
     p_map = {}

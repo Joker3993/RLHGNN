@@ -133,7 +133,7 @@ if [[ -n "$CONDA_ENV" ]]; then
         conda activate "$CONDA_ENV"
     else
         # 直接用 conda run
-        PYTHON="conda run -n $CONDA_ENV python"
+        PYTHON="conda run --no-capture-output -n $CONDA_ENV python"
     fi
 fi
 
@@ -178,6 +178,9 @@ end_stage() {
         echo -e "${RED}========================================${NC}"
     fi
 }
+
+# 通过 tee 同步写终端和日志文件时，避免 Python 按块缓冲标准输出。
+export PYTHONUNBUFFERED=1
 
 # ---- 创建日志目录 ----
 mkdir -p "$LOG_DIR"

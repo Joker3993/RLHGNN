@@ -19,6 +19,7 @@ from stable_baselines3 import PPO
 from torch import nn, optim
 
 from build_graph import build_graph
+from utils import progress
 from final_policy import final_policy
 from reward_table import build_or_load, table_fingerprint
 from rl_experiment import (
@@ -236,7 +237,7 @@ def evaluate(model, data, table=None, diagnostics=None):
     action_counts = [0] * 4
 
     with torch.inference_mode():
-        for sample in data:
+        for sample in progress(data, "PPO 评估 | 样本"):
             obs = get_obs(sample)
 
             action, _ = model.predict(obs, deterministic=True)
@@ -544,6 +545,7 @@ if __name__ == '__main__':
                 print("预计算 reward 表（每个 (样本, 动作) 只算一次，逐位等价）...")
                 cache_dir = None if ARGS.no_cache else ARGS.cache_dir
                 for name, dataset in splits:
+                    print(f"[奖励表] {eventlog} | seed={seed} | {name} | 检查缓存", flush=True)
                     t0 = time.perf_counter()
                     # 指纹覆盖三样东西：4 个 reward 模型、loss 配置、**该 split 的数据内容**。
                     # 数据用内容哈希而不是 label 文件 mtime：data_process.py 每次重跑都会重写
@@ -656,7 +658,9 @@ if __name__ == '__main__':
                     steps = final_steps
 
                 learning_rate.end_step = model.num_timesteps + steps
-                model.learn(total_timesteps=steps, reset_num_timesteps=False, log_interval=100)
+                print(f"[PPO] {eventlog} | seed={seed} | 第 {epoch + 1}/{iterations} 轮 | "
+                      f"计划 {steps} 步", flush=True)
+                model.learn(total_timesteps=steps, reset_num_timesteps=False, log_interval=10)
                 print(f"Step {model.num_timesteps}, LR {model.policy.optimizer.param_groups[0]['lr']:.7f}")
 
                 if epoch % 10 == 0:
@@ -706,6 +710,7 @@ if __name__ == '__main__':
                 json.dump(report, out, indent=2)
             print("Validation routing gain:", report["val"]["routing_gain"])
 
+            print(f"[PPO 测试] Loss={test_loss:.4f} | Acc={test_acc:.4f}", flush=True)
             with open(log_path, 'a') as log_file:
                 with contextlib.redirect_stdout(log_file):
                     print("\n" + "=" * 50)
