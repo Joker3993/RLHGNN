@@ -1,8 +1,7 @@
-from rl_experiment import experiment_args, namespace
+from rl_experiment import check_graph_signature, experiment_args, namespace
 
 import argparse
 import os
-import pickle
 import random
 import time
 
@@ -10,9 +9,8 @@ import numpy as np
 import torch
 from dgl.dataloading import GraphDataLoader
 from imblearn.metrics import geometric_mean_score
-from sklearn.metrics import roc_auc_score, average_precision_score, classification_report, \
-    precision_recall_fscore_support
-from sklearn.preprocessing import LabelBinarizer
+from sklearn.metrics import precision_recall_fscore_support
+from utils import macro_ranking_scores
 from tqdm import tqdm
 
 from MyDataset_final import MyDataset
@@ -23,22 +21,6 @@ def get_device(gpu):
         return torch.device(f'cuda:{gpu}')
     else:
         return torch.device('cpu')
-
-
-def multiclass_roc_auc_score(y_test, y_pred, average):
-    lb = LabelBinarizer()
-    lb.fit(y_test)
-    y_test = lb.transform(y_test)
-    y_pred = lb.transform(y_pred)
-    return roc_auc_score(y_test, y_pred, average=average)
-
-
-def multiclass_pr_auc_score(y_test, y_pred, average):
-    lb = LabelBinarizer()
-    lb.fit(y_test)
-    y_test = lb.transform(y_test)
-    y_pred = lb.transform(y_pred)
-    return average_precision_score(y_test, y_pred, average=average)
 
 
 def Final_test(args, seed):
@@ -56,24 +38,25 @@ def Final_test(args, seed):
     if not os.path.exists(result_path):
         os.makedirs(result_path)
 
-    outfile2 = open(result_path + "/" + args.dataset + f"_seed{seed}.txt", 'a')
+    result_file = os.path.join(result_path, f"{args.dataset}_seed{seed}.txt")
 
     path = f"final_train/{prefix}{args.dataset}/seed{seed}"
-    if not os.path.exists(path):
-        os.makedirs(path, exist_ok=True)
-
-    dataset_test = MyDataset(name=prefix + args.dataset + "_" + str(fold) + f"_seed{seed}", type="test")
+    graph_name = f"{prefix}{args.dataset}_{fold}_seed{seed}"
+    signature = check_graph_signature(args.dataset, graph_name)
+    dataset_test = MyDataset(name=graph_name, type="test")
 
     device = get_device(args.gpu)
 
     test_loader = GraphDataLoader(
-        dataset_test, batch_size=args.batch_size, shuffle=True,
+        dataset_test, batch_size=args.batch_size, shuffle=False,
         num_workers=0, pin_memory=device.type == 'cuda',
     )
 
     model_path = path + '/' + str(args.dataset) + f'_fold{fold}_seed{seed}' + '_model.pkl'
 
     model = torch.load(model_path, map_location=device, weights_only=False)
+    if getattr(model, "data_signature", None) != signature:
+        raise ValueError("最终权重与图数据的训练切分不一致")
     model.to(device)
 
     model.eval()
@@ -81,6 +64,7 @@ def Final_test(args, seed):
     total_correct = 0
     Y_labels = []
     Y_preds = []
+    scores = []
 
     with torch.inference_mode():
 
@@ -90,6 +74,7 @@ def Final_test(args, seed):
             Positive_graph, labels = batch
 
             logits = model(Positive_graph)
+            scores.append(logits.softmax(dim=1).cpu())
 
             total_correct += (logits.argmax(1) == labels).sum()
 
@@ -101,31 +86,29 @@ def Final_test(args, seed):
     preds_a = torch.cat(Y_preds, 0).to('cpu')
 
     accuracy = (total_correct / len(dataset_test)).item()
-    precision, recall, fscore, _ = precision_recall_fscore_support(Y_test_int, preds_a, average='macro',
-                                                                   pos_label=None)
+    _, _, fscore, _ = precision_recall_fscore_support(
+        Y_test_int, preds_a, average='macro', zero_division=0)
 
-    auc_score_macro = multiclass_roc_auc_score(Y_test_int, preds_a, average="macro")
-    prauc_score_macro = multiclass_pr_auc_score(Y_test_int, preds_a, average="macro")
+    auc_score_macro, prauc_score_macro, ap_macro = macro_ranking_scores(
+        Y_test_int, torch.cat(scores))
 
     g_mean = geometric_mean_score(Y_test_int, preds_a, average="macro")
 
     result_summary = (
         f"Result -> accuracy={accuracy:.4f} macro_f1={fscore:.4f} "
-        f"AUC={auc_score_macro:.4f} PRAUC={prauc_score_macro:.4f} Gmean={g_mean:.4f}"
+        f"AUC={auc_score_macro:.4f} PRAUC={prauc_score_macro:.4f} AP={ap_macro:.4f} Gmean={g_mean:.4f}"
     )
     print(result_summary)
 
-    outfile2.write(result_summary)
-    outfile2.write('\n')
-    outfile2.write('\n')
-    outfile2.flush()
-    outfile2.close()
+    with open(result_file, "w", encoding="utf8") as output:
+        print(result_summary, file=output)
 
     return {
         "accuracy": accuracy,
         "macro_f1": fscore,
         "auc_macro": auc_score_macro,
         "prauc_macro": prauc_score_macro,
+        "ap_macro": ap_macro,
         "g_mean": g_mean,
     }
 

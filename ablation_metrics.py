@@ -8,9 +8,8 @@ import numpy as np
 import torch
 from dgl.dataloading import GraphDataLoader
 from imblearn.metrics import geometric_mean_score
-from sklearn.metrics import roc_auc_score, average_precision_score, classification_report, \
-    precision_recall_fscore_support
-from sklearn.preprocessing import LabelBinarizer
+from sklearn.metrics import precision_recall_fscore_support
+from utils import macro_ranking_scores
 from torch import nn
 from tqdm import tqdm
 
@@ -22,22 +21,6 @@ def get_device(gpu):
         return torch.device(f'cuda:{gpu}')
     else:
         return torch.device('cpu')
-
-
-def multiclass_roc_auc_score(y_test, y_pred, average):
-    lb = LabelBinarizer()
-    lb.fit(y_test)
-    y_test = lb.transform(y_test)
-    y_pred = lb.transform(y_pred)
-    return roc_auc_score(y_test, y_pred, average=average)
-
-
-def multiclass_pr_auc_score(y_test, y_pred, average):
-    lb = LabelBinarizer()
-    lb.fit(y_test)
-    y_test = lb.transform(y_test)
-    y_pred = lb.transform(y_pred)
-    return average_precision_score(y_test, y_pred, average=average)
 
 
 def Final_test(args, seed, choice):
@@ -69,7 +52,7 @@ def Final_test(args, seed, choice):
 
     model_path = path + '/' + str(args.dataset) + f'_fold{fold}_seed{seed}' + '_model.pkl'
 
-    model = torch.load(model_path, weights_only=False)
+    model = torch.load(model_path, map_location=device, weights_only=False)
     model.to(device)
 
     model.eval()
@@ -80,6 +63,7 @@ def Final_test(args, seed, choice):
     total_step = 0
     Y_labels = []
     Y_preds = []
+    scores = []
 
     with torch.no_grad():
 
@@ -89,6 +73,7 @@ def Final_test(args, seed, choice):
             Positive_graph, labels = batch
 
             logits = model(Positive_graph)
+            scores.append(logits.softmax(dim=1).cpu())
 
             loss = loss_func(logits, labels)
 
@@ -108,14 +93,14 @@ def Final_test(args, seed, choice):
     precision, recall, fscore, _ = precision_recall_fscore_support(Y_test_int, preds_a, average='macro',
                                                                    pos_label=None)
 
-    auc_score_macro = multiclass_roc_auc_score(Y_test_int, preds_a, average="macro")
-    prauc_score_macro = multiclass_pr_auc_score(Y_test_int, preds_a, average="macro")
+    auc_score_macro, prauc_score_macro, ap_macro = macro_ranking_scores(
+        Y_test_int, torch.cat(scores))
 
     g_mean = geometric_mean_score(Y_test_int, preds_a, average="macro")
 
     result_summary = (
         f"Result -> accuracy={accuracy:.4f} macro_f1={fscore:.4f} "
-        f"AUC={auc_score_macro:.4f} PRAUC={prauc_score_macro:.4f} Gmean={g_mean:.4f}"
+        f"AUC={auc_score_macro:.4f} PRAUC={prauc_score_macro:.4f} AP={ap_macro:.4f} Gmean={g_mean:.4f}"
     )
     print(result_summary)
 
@@ -130,6 +115,7 @@ def Final_test(args, seed, choice):
         "macro_f1": fscore,
         "auc_macro": auc_score_macro,
         "prauc_macro": prauc_score_macro,
+        "ap_macro": ap_macro,
         "g_mean": g_mean,
     }
 

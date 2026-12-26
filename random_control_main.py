@@ -57,9 +57,8 @@ import numpy as np
 import torch
 from dgl.dataloading import GraphDataLoader
 from imblearn.metrics import geometric_mean_score
-from sklearn.metrics import (average_precision_score, precision_recall_fscore_support,
-                             roc_auc_score)
-from sklearn.preprocessing import LabelBinarizer
+from sklearn.metrics import precision_recall_fscore_support
+from utils import macro_ranking_scores
 from torch import nn
 from torch.cuda.amp import GradScaler, autocast
 from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, SequentialLR
@@ -293,22 +292,6 @@ def validate(model, loss_func, val_loader, device, data_length):
     return total_loss / total_test_step, total_accuracy / data_length, val_f1
 
 
-def multiclass_roc_auc_score(y_test, y_pred, average):
-    lb = LabelBinarizer()
-    lb.fit(y_test)
-    y_test = lb.transform(y_test)
-    y_pred = lb.transform(y_pred)
-    return roc_auc_score(y_test, y_pred, average=average)
-
-
-def multiclass_pr_auc_score(y_test, y_pred, average):
-    lb = LabelBinarizer()
-    lb.fit(y_test)
-    y_test = lb.transform(y_test)
-    y_pred = lb.transform(y_pred)
-    return average_precision_score(y_test, y_pred, average=average)
-
-
 def evaluate_test(model, test_loader, device, data_length):
     """
     测试集评估：指标计算方式与 metrics_final.py 完全一致
@@ -321,6 +304,7 @@ def evaluate_test(model, test_loader, device, data_length):
     total_accuracy = 0
     all_labels = []
     all_preds = []
+    scores = []
 
     loss_func = nn.CrossEntropyLoss()
 
@@ -331,6 +315,7 @@ def evaluate_test(model, test_loader, device, data_length):
             Positive_graph, labels = batch
 
             logits = model(Positive_graph)
+            scores.append(logits.softmax(dim=1).cpu())
             loss = loss_func(logits, labels)
 
             total_loss += loss.item()
@@ -346,8 +331,8 @@ def evaluate_test(model, test_loader, device, data_length):
     _, _, fscore, _ = precision_recall_fscore_support(Y_test_int, preds_a, average='macro',
                                                       pos_label=None, zero_division=0)
 
-    auc_score_macro = multiclass_roc_auc_score(Y_test_int, preds_a, average="macro")
-    prauc_score_macro = multiclass_pr_auc_score(Y_test_int, preds_a, average="macro")
+    auc_score_macro, prauc_score_macro, ap_macro = macro_ranking_scores(
+        Y_test_int, torch.cat(scores))
     g_mean = geometric_mean_score(Y_test_int, preds_a, average="macro")
 
     return {
@@ -355,6 +340,7 @@ def evaluate_test(model, test_loader, device, data_length):
         "macro_f1": float(fscore),
         "auc_macro": float(auc_score_macro),
         "prauc_macro": float(prauc_score_macro),
+        "ap_macro": float(ap_macro),
         "g_mean": float(g_mean),
         "test_loss": float(total_loss / max(len(test_loader), 1)),
     }
@@ -474,7 +460,7 @@ def train_final_model(args, dataset, seed, fold=0):
     model.load_state_dict(best_state)
     torch.save(model, model_path)
 
-    check_model = torch.load(model_path, weights_only=False)
+    check_model = torch.load(model_path, map_location=device, weights_only=False)
     check_model.to(device)
     val_loss, val_accuracy, val_f1 = validate(check_model, loss_func, val_loader, device, len(dataset_val))
     print('-' * 89)
@@ -486,7 +472,7 @@ def train_final_model(args, dataset, seed, fold=0):
     print(f'Best_Epoch [{best_epoch:d}/{args.num_epochs}]. Test -> '
           f"loss={metrics['test_loss']:.3f} accuracy={metrics['accuracy']:.4f} "
           f"macro_f1={metrics['macro_f1']:.4f} "
-          f"AUC={metrics['auc_macro']:.4f} PRAUC={metrics['prauc_macro']:.4f} "
+          f"AUC={metrics['auc_macro']:.4f} PRAUC={metrics['prauc_macro']:.4f} AP={metrics['ap_macro']:.4f} "
           f"Gmean={metrics['g_mean']:.4f}")
     print('-' * 89)
 
@@ -502,7 +488,7 @@ def write_seed_result(dataset, seed, metrics):
     result_summary = (
         f"Result -> test_loss={metrics['test_loss']:.4f} "
         f"accuracy={metrics['accuracy']:.4f} macro_f1={metrics['macro_f1']:.4f} "
-        f"AUC={metrics['auc_macro']:.4f} PRAUC={metrics['prauc_macro']:.4f} "
+        f"AUC={metrics['auc_macro']:.4f} PRAUC={metrics['prauc_macro']:.4f} AP={metrics['ap_macro']:.4f} "
         f"Gmean={metrics['g_mean']:.4f}"
     )
     with open(os.path.join(result_dir, f"{dataset}_seed{seed}.txt"), 'a') as outfile:
@@ -526,7 +512,7 @@ def write_dataset_summary(dataset, seeds, metrics_list):
         for seed, m in zip(seeds, metrics_list):
             summary_file.write(
                 f"seed={seed} accuracy={m['accuracy']:.4f} macro_f1={m['macro_f1']:.4f} "
-                f"AUC={m['auc_macro']:.4f} PRAUC={m['prauc_macro']:.4f} "
+                f"AUC={m['auc_macro']:.4f} PRAUC={m['prauc_macro']:.4f} AP={m['ap_macro']:.4f} "
                 f"Gmean={m['g_mean']:.4f} test_loss={m['test_loss']:.4f} "
                 f"best_epoch={m['best_epoch']}\n")
 

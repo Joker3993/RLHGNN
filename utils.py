@@ -146,3 +146,25 @@ def calculate_longest_consecutive_subsequence(activity_sequence, ignore_padding=
         if current_length > max_length:
             max_length = current_length
     return max_length
+
+
+def macro_ranking_scores(labels, probabilities):
+    """对有正负样本的活动做一对多评估，分别报告 ROC-AUC、梯形 PR-AUC 和 AP。"""
+    from sklearn.metrics import auc, average_precision_score, precision_recall_curve, roc_auc_score
+
+    labels = np.asarray(labels)
+    probabilities = np.asarray(probabilities)
+    if probabilities.ndim != 2 or len(probabilities) != len(labels):
+        raise ValueError("Expected one class probability vector per label")
+    scores = []
+    for activity in np.unique(labels):
+        positive = labels == activity
+        if positive.all():
+            continue
+        values = probabilities[:, int(activity)]
+        precision, recall, _ = precision_recall_curve(positive, values)
+        scores.append((roc_auc_score(positive, values), auc(recall, precision),
+                       average_precision_score(positive, values)))
+    if not scores:
+        return (float("nan"),) * 3
+    return tuple(np.mean(scores, axis=0))
