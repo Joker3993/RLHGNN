@@ -43,20 +43,22 @@ def Final_test(args, seed):
     path = f"final_train/{prefix}{args.dataset}/seed{seed}"
     graph_name = f"{prefix}{args.dataset}_{fold}_seed{seed}"
     signature = check_graph_signature(args.dataset, graph_name)
-    dataset_test = MyDataset(name=graph_name, type="test")
-
     device = get_device(args.gpu)
-
-    test_loader = GraphDataLoader(
-        dataset_test, batch_size=args.batch_size, shuffle=False,
-        num_workers=0, pin_memory=device.type == 'cuda',
-    )
-
     model_path = path + '/' + str(args.dataset) + f'_fold{fold}_seed{seed}' + '_model.pkl'
 
     model = torch.load(model_path, map_location=device, weights_only=False)
     if getattr(model, "data_signature", None) != signature:
         raise ValueError("最终权重与图数据的训练切分不一致")
+    if getattr(args, "version", None) == "v6":
+        from final_policy import final_policy
+        # 使用与 A+B、C 完全相同的 PPO 权重，首次对独立测试集做选图。
+        final_policy(args.dataset, fold, output_suffix=f"seed{seed}", version=args.version).main(
+            expected_policy_digest=model.policy_digest)
+    dataset_test = MyDataset(name=graph_name, type="test")
+    test_loader = GraphDataLoader(
+        dataset_test, batch_size=args.batch_size, shuffle=False,
+        num_workers=0, pin_memory=device.type == 'cuda',
+    )
     model.to(device)
 
     model.eval()

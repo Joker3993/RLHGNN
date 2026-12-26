@@ -1,4 +1,9 @@
-from rl_experiment import add_hgnn_arguments, check_graph_signature, experiment_args, namespace
+from rl_experiment import (
+    add_hgnn_arguments, check_graph_signature, experiment_args, file_digest, namespace, pretrain_path,
+)
+from utils import progress
+from pathlib import Path
+import json
 
 import argparse
 import copy
@@ -39,7 +44,7 @@ def train(model, train_loader, loss_func, optimizer, device, data_length, scaler
     total_accuracy = 0
     total_step = 0
 
-    for batch in train_loader:
+    for batch in progress(train_loader, "最终 HGNN 训练 | 批次"):
         batch = [item.to(device) for item in batch]
 
         Positive_graph, labels = batch
@@ -82,7 +87,7 @@ def validate(model, loss_func, val_loader, device, data_length):
     all_labels = []
 
     with torch.inference_mode():
-        for batch in val_loader:
+        for batch in progress(val_loader, "最终 HGNN 验证 | 批次"):
             batch = [item.to(device) for item in batch]
 
             Positive_graph, labels = batch
@@ -161,12 +166,9 @@ def train_val(args, seed):
     print("start training...")
     print("Training with the following arguments:")
     print(f"dataset: {args.dataset}")
-    print(f"hidden_dim: {args.hidden_dim}")
     print(f"num_epochs: {args.num_epochs}")
     print(f"lr: {args.lr}")
     print(f"batch_size: {args.batch_size}")
-    print(f"dropout: {args.dropout}")
-    print(f"num_layers: {args.num_layers}")
     print(f"label_smoothing: {args.label_smoothing}")
     print(f"weight_decay: {args.weight_decay}")
     print(f"clip_grad_norm: {args.clip_grad_norm}")
@@ -181,7 +183,9 @@ def train_val(args, seed):
     signature = check_graph_signature(args.dataset, dataset_name)
     dataset_train = MyDataset(name=dataset_name, type="train")
     dataset_val = MyDataset(name=dataset_name, type="val")
-    dataset_test = MyDataset(name=dataset_name, type="test")
+    finetune = getattr(args, "version", None) == "v6"
+    if not finetune:
+        dataset_test = MyDataset(name=dataset_name, type="test")
 
     device = get_device(args.gpu)
 
@@ -190,13 +194,27 @@ def train_val(args, seed):
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
 
-    model = HeteroSAGE(
-        hidden_dim=args.hidden_dim,
-        dropout=args.dropout,
-        dataname=args.dataset,
-        fold=fold,
-        num_layers=args.num_layers
-    )
+    if finetune:
+        # 恢复 PPO 计算奖励时使用的同一份共享模型，重新启用全部参数的梯度。
+        checkpoint = pretrain_path(args.dataset, seed, "shared", fold, args.version)
+        metadata = json.loads((Path("graph_data") / dataset_name / "routing.json").read_text(encoding="utf8"))
+        if file_digest(checkpoint) != metadata["pretrain_digest"]:
+            raise ValueError("预训练权重已变化，请用当前权重重新运行 env_train.py。")
+        model = torch.load(checkpoint, map_location=device, weights_only=False)
+        if getattr(model, "data_signature", None) != signature:
+            raise ValueError("共享 HGNN 与微调数据不匹配。")
+        model.requires_grad_(True)
+        model.policy_digest = metadata["policy_digest"]
+        print(f"[V6 微调] 继承 {checkpoint} | A+B={len(dataset_train)} | C={len(dataset_val)}", flush=True)
+    else:
+        model = HeteroSAGE(
+            hidden_dim=args.hidden_dim,
+            dropout=args.dropout,
+            dataname=args.dataset,
+            fold=fold,
+            num_layers=args.num_layers
+        )
+    print(f"hidden_dim: {model.hidden_dim}, dropout: {model.dropout.p}, num_layers: {model.num_layers}")
 
     num_workers = 0 if os.name == 'nt' else min(args.num_workers, os.cpu_count() or 1)
     loader_kwargs = dict(num_workers=num_workers, pin_memory=device.type == 'cuda')
@@ -204,7 +222,8 @@ def train_val(args, seed):
         loader_kwargs.update(prefetch_factor=3)
     train_loader = GraphDataLoader(dataset_train, batch_size=args.batch_size, shuffle=True, **loader_kwargs)
     val_loader = GraphDataLoader(dataset_val, batch_size=args.batch_size, **loader_kwargs)
-    test_loader = GraphDataLoader(dataset_test, batch_size=args.batch_size, **loader_kwargs)
+    if not finetune:
+        test_loader = GraphDataLoader(dataset_test, batch_size=args.batch_size, **loader_kwargs)
 
     model.to(device)
 
@@ -236,6 +255,10 @@ def train_val(args, seed):
     best_epoch = 0
     best_state = None
     best_val_score = float('-inf')
+    best_val_loss = float('inf')
+    if finetune:
+        _, initial_acc, initial_f1 = validate(model, loss_func, val_loader, device, len(dataset_val))
+        print(f"[V6 微调前] Val Acc={initial_acc:.4f}, Macro-F1={initial_f1:.4f}", flush=True)
 
     for epoch in range(args.num_epochs):
         print(f"------第{epoch + 1}轮训练开始-----")
@@ -263,7 +286,13 @@ def train_val(args, seed):
             f' Val Score: {val_score:.3f},'
             f' LR: {current_lr:.6f}')
 
-        if round(val_score, 4) >= round(best_val_score, 4):
+        # V6 只在实际更新过的轮次中选优。准确率相同时优先选择验证损失更低的轮次。
+        if finetune:
+            improved = (val_score, -val_loss) > (best_val_score, -best_val_loss)
+        else:
+            improved = round(val_score, 4) >= round(best_val_score, 4)
+        if improved:
+            best_val_loss = val_loss
             best_val_score = val_score
             best_epoch = epoch + 1
             no_improvement_count = 0
@@ -297,6 +326,15 @@ def train_val(args, seed):
         f'Validation F1: {val_f1:.3f}, Validation Score: {val_accuracy:.3f}')
 
     print('-' * 89)
+    if finetune:
+        summary = {"dataset": args.dataset, "seed": seed, "train_samples": len(dataset_train),
+                   "val_samples": len(dataset_val), "best_epoch": best_epoch,
+                   "before": {"accuracy": initial_acc, "macro_f1": float(initial_f1)},
+                   "after": {"accuracy": val_accuracy, "macro_f1": float(val_f1)}}
+        (Path(path) / "finetune.json").write_text(json.dumps(summary, indent=2), encoding="utf8")
+        print(f"[V6 微调后] Val Acc={val_accuracy:.4f}, Macro-F1={val_f1:.4f}, "
+              f"准确率变化={val_accuracy - initial_acc:+.4f}，测试留给 metrics_final.py")
+        return
     test_loss, test_accuracy = test(check_model, loss_func, test_loader, device, len(dataset_test))
     print(f'Best_Epoch [{best_epoch:d}/{args.num_epochs}].In best model: Test Loss: {test_loss:.3f}')
     print(
@@ -352,11 +390,13 @@ if __name__ == '__main__':
 
             parser.add_argument("-d", "--dataset", type=str, default=eventlog, help="dataset to use")
 
-            add_hgnn_arguments(parser, final_model=True)
+            if ARGS.version != "v6":
+                add_hgnn_arguments(parser, final_model=True)
 
             parser.add_argument("--num-epochs", type=int, default=50, help="number of epoch")
 
-            parser.add_argument("--lr", type=float, default=0.001, help="learning rate")
+            parser.add_argument("--lr", type=float, default=1e-4 if ARGS.version == "v6" else 1e-3,
+                                help="learning rate")
 
             parser.add_argument("--batch-size", type=int, default=64, help="batch size")
 
@@ -368,6 +408,8 @@ if __name__ == '__main__':
             parser.add_argument("--gpu", type=int, default=0, help="gpu")
 
             args = parser.parse_args(training_options)
+            if args.num_epochs < 1 or args.lr <= 0:
+                parser.error("num-epochs and lr must be positive")
             args.version = ARGS.version
 
             train_val(args, seed)

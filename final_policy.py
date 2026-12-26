@@ -1,4 +1,6 @@
+import json
 import os
+from pathlib import Path
 import pickle
 import numpy as np
 from stable_baselines3 import PPO
@@ -6,7 +8,7 @@ import dgl
 import torch
 from tqdm import tqdm
 from build_graph import build_graph
-from rl_experiment import data_signature, extract_features, namespace
+from rl_experiment import data_signature, extract_features, file_digest, namespace
 
 
 class final_policy:
@@ -39,7 +41,7 @@ class final_policy:
         rl_model.policy.eval()
 
         with torch.no_grad():
-            for sample in tqdm(dataset):
+            for sample in tqdm(dataset, desc='PPO 选图', mininterval=5):
                 obs = self.extract_features(sample)
 
                 action, _ = rl_model.predict(obs, deterministic=True)
@@ -54,51 +56,18 @@ class final_policy:
 
         return optimal_graphs, labels, action_counts
 
-    def main(self):
+    def main(self, *, expected_policy_digest=None):
         eventlog = self.eventlog
         fold = self.fold
-
-        path = "./raw_dir/" + eventlog + "_" + str(fold)
-
-        features_name_path = path + "/" + "features_name" + ".npy"
-        with open(features_name_path, 'rb') as file:
+        path = Path("raw_dir") / f"{eventlog}_{fold}"
+        with (path / "features_name.npy").open("rb") as file:
             self.features_name = pickle.load(file)
 
-        self.vocab_sizes = [np.load(path + "/" + features + "_info.npy",
-                                    allow_pickle=True)
-                            for features in self.features_name]
-
-        print(f"feature name:{self.features_name}")
-
-        train_data = []
-        val_data = []
-        test_data = []
-
-        splits = ["test"] if self.version == "v5" else ["train", "val", "test"]
-        for type in splits:
-
-            node_feature = {}
-            for name in self.features_name:
-                feature_path = os.path.join(path, name + '_' + str(fold) + f"_{type}.npy")
-                att_list = np.load(feature_path, allow_pickle=True)
-                node_feature[name] = att_list
-
-            label_path = os.path.join(path, 'label' + '_' + str(fold) + f"_{type}.npy")
-            labels = np.load(label_path, allow_pickle=True)
-
-            for i in range(len(labels)):
-                data_dict = {}
-                for name in self.features_name:
-                    data_dict[name] = node_feature[name][i]
-
-                data_dict['label'] = labels[i]
-                if type == 'train':
-                    train_data.append(data_dict)
-                elif type == 'val':
-                    val_data.append(data_dict)
-                elif type == 'test':
-                    test_data.append(data_dict)
-
+        testing = expected_policy_digest is not None
+        if self.version == "v6":
+            splits = ["test"] if testing else ["train", "val"]
+        else:
+            splits = ["test"] if self.version == "v5" else ["train", "val", "test"]
         self.device = self.get_device(0)
 
         if self.model_path is None:
@@ -111,6 +80,11 @@ class final_policy:
                 )
             else:
                 self.model_path = f"./RL_model/{eventlog}/PPO_best_model_{fold}"
+        if self.version == "v6":
+            policy_file = Path(self.model_path).with_suffix(".zip")
+            policy_digest = file_digest(policy_file)
+            if testing and policy_digest != expected_policy_digest:
+                raise ValueError("当前 PPO 与微调时的选图策略不一致，请检查同一轮实验的权重。")
         rl_model = PPO.load(self.model_path, device=self.device)
 
         signature = data_signature(eventlog, fold)
@@ -121,14 +95,24 @@ class final_policy:
             graph_root = f"{graph_root}_{self.output_suffix}"
         os.makedirs(graph_root, exist_ok=True)
 
-        marker = os.path.join(graph_root, "signature.txt")
-        with open(marker, "w") as out:
-            out.write("building")
-        datasets = {"train": train_data, "val": val_data, "test": test_data}
+        root = Path(graph_root)
+        marker = root / "signature.txt"
+        if not testing:
+            marker.write_text("building", encoding="utf8")
         for split in splits:
+            print(f"[PPO 选图] {eventlog} | {self.output_suffix} | {split}", flush=True)
+            features = {name: np.load(path / f"{name}_{fold}_{split}.npy")
+                        for name in self.features_name}
+            targets = np.load(path / f"label_{fold}_{split}.npy")
+            samples = [{name: data[i] for name, data in features.items()} | {"label": label}
+                       for i, label in enumerate(targets)]
             graphs, labels, counts = self.generate_optimal_graphs(
-                datasets[split], self.features_name, rl_model, self.device)
+                samples, self.features_name, rl_model, self.device)
             print(f"{split} action counts: {counts}")
-            dgl.save_graphs(f"{graph_root}/{split}_graphs", graphs, {"label": torch.tensor(labels)})
-        with open(marker, "w") as out:
-            out.write(signature)
+            dgl.save_graphs(str(root / f"{split}_graphs"), graphs, {"label": torch.tensor(labels)})
+            del graphs, samples
+        if not testing:
+            if self.version == "v6":
+                metadata = {"pretrain_digest": rl_model.pretrain_digest, "policy_digest": policy_digest}
+                (root / "routing.json").write_text(json.dumps(metadata), encoding="utf8")
+            marker.write_text(signature, encoding="utf8")

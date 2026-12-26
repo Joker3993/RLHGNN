@@ -24,7 +24,7 @@ from final_policy import final_policy
 from reward_table import build_or_load, table_fingerprint
 from rl_experiment import (
     CosineSchedule, data_signature, experiment_args, extract_features,
-    namespace, pretrain_path, routing_metrics,
+    namespace, pretrain_path, routing_metrics, file_digest, SHARED_VERSIONS,
 )
 
 
@@ -127,9 +127,9 @@ class PrefixGraphEnv(gym.Env):
         if correct:
             self.action_performance[action]['correct'] += 1
 
-        if self.version in ("v3", "v4", "v5"):
+        if self.version in ("v3", "v4", *SHARED_VERSIONS):
             reward = -current_loss
-            if self.version in ("v4", "v5"):
+            if self.version in ("v4", *SHARED_VERSIONS):
                 sample = self.current_prefix_all_attr
                 if self.table is not None:
                     losses = self.table.loss[sample["_tid"]]
@@ -465,7 +465,9 @@ if __name__ == '__main__':
 
             signature = data_signature(eventlog, fold)
 
-            for type in ["train", "val", "test"]:
+            # V6 只在最终微调结束后才做测试集选图与评估。
+            split_names = ("train", "val") if ARGS.version == "v6" else ("train", "val", "test")
+            for type in split_names:
 
                 path2 = os.path.join(path, "part2") if type == "train" else path
                 node_feature = {}
@@ -493,9 +495,9 @@ if __name__ == '__main__':
 
             device = get_device(0)
 
-            shared = ARGS.version == "v5"
+            shared = ARGS.version in SHARED_VERSIONS
             choices = ["shared"] if shared else range(4)
-            model_paths = [pretrain_path(eventlog, seed, choice, fold) for choice in choices]
+            model_paths = [pretrain_path(eventlog, seed, choice, fold, ARGS.version) for choice in choices]
             model_list = []
             for checkpoint in model_paths:
                 evaluator = torch.load(checkpoint, map_location=device, weights_only=False)
@@ -504,12 +506,14 @@ if __name__ == '__main__':
                 evaluator.eval().requires_grad_(False)
                 model_list.append(evaluator)
             if shared:
-                # 四个动作复用同一实例，推理时直接保存这份冻结权重。
+                # 四个动作共享同一份冻结权重，仅 V5 直接用它预测。
                 model_list = model_list * 4
 
             loss_func = nn.CrossEntropyLoss()
 
-            splits = [("train", train_data), ("val", val_data), ("test", test_data)]
+            splits = [("train", train_data), ("val", val_data)]
+            if "test" in split_names:
+                splits.append(("test", test_data))
 
             # ========== 观测预计算 ==========
             # extract_features 只依赖样本、是纯函数，每个样本算一次即可。
@@ -638,6 +642,8 @@ if __name__ == '__main__':
                 policy_kwargs=policy_kwargs,
             )
 
+            if ARGS.version == "v6":
+                model.pretrain_digest = file_digest(model_paths[0])
             model.data_signature = signature
             model.experiment_version = ARGS.version or "v0"
             best_val_accuracy = -1.0
@@ -694,59 +700,61 @@ if __name__ == '__main__':
             print("-----------------训练结束------------------")
 
             model_test = PPO.load(model_path, device=device)
-            if shared:
+            if ARGS.version == "v5":
                 output = f"final_train/v5/{eventlog}/seed{seed}"
                 os.makedirs(output, exist_ok=True)
                 torch.save(model_list[0], f"{output}/{eventlog}_fold{fold}_seed{seed}_model.pkl")
 
-            print("-----------------开始测试模型------------------")
-
             report = {"version": ARGS.version or "v0", "dataset": eventlog,
-                      "seed": seed, "best_epoch": best_epoch + 1, "val": {}, "test": {}}
+                      "seed": seed, "best_epoch": best_epoch + 1, "val": {}}
             evaluate(model_test, val_data, tables.get("val"), report["val"])
-            test_loss, test_acc, test_actions = evaluate(
-                model_test, test_data, tables.get("test"), report["test"])
+            print("Validation routing gain:", report["val"]["routing_gain"])
+            if "test" in split_names:
+                print("-----------------开始测试模型------------------")
+                report["test"] = {}
+                test_loss, test_acc, test_actions = evaluate(
+                    model_test, test_data, tables.get("test"), report["test"])
+                print(f"[PPO 测试] Loss={test_loss:.4f} | Acc={test_acc:.4f}", flush=True)
+                with open(log_path, 'a') as log_file:
+                    with contextlib.redirect_stdout(log_file):
+                        print("\n" + "=" * 50)
+                        print(f"{'Test Results':^50}")
+                        print("=" * 50)
+                        print(f"Average Loss: {test_loss:.4f}")
+                        print(f"Accuracy:    {test_acc:.4f}")
+                        print("Action Distribution:")
+                        for action, prob in enumerate(test_actions):
+                            print(f"  Action {action}: {prob * 100:.1f}%")
+
+                        print("\n" + "=" * 50)
+                        print(f"{'Action-wise Performance (Test Set)':^50}")
+                        print("=" * 50)
+                        action_performance = []
+
+                        for action in range(4):
+                            total_loss = 0.0
+                            total_correct = 0
+
+                            for sample in test_data:
+                                loss, correct, pred = calculate_reward(
+                                    sample['activity'], action, sample, tables.get("test"))
+
+                                total_loss += loss.item()
+                                total_correct += correct
+
+                            avg_loss = total_loss / len(test_data)
+                            accuracy = total_correct / len(test_data)
+                            action_performance.append((avg_loss, accuracy))
+
+                        headers = ["Action", "Avg Loss", "Accuracy", "RL Selection%"]
+                        print(f"\n{' | '.join(headers):^50}")
+                        print("-" * 50)
+                        for action, (loss, acc) in enumerate(action_performance):
+                            print(f"{action:^6} | {loss:^8.4f} | {acc:^8.4f} | {test_actions[action] * 100:^12.1f}%")
+            else:
+                report["stage"] = "before_finetuning"
             with open(f"{model_dir}/routing_seed{seed}.json", "w", encoding="utf8") as out:
                 json.dump(report, out, indent=2)
-            print("Validation routing gain:", report["val"]["routing_gain"])
-
-            print(f"[PPO 测试] Loss={test_loss:.4f} | Acc={test_acc:.4f}", flush=True)
-            with open(log_path, 'a') as log_file:
-                with contextlib.redirect_stdout(log_file):
-                    print("\n" + "=" * 50)
-                    print(f"{'Test Results':^50}")
-                    print("=" * 50)
-                    print(f"Average Loss: {test_loss:.4f}")
-                    print(f"Accuracy:    {test_acc:.4f}")
-                    print("Action Distribution:")
-                    for action, prob in enumerate(test_actions):
-                        print(f"  Action {action}: {prob * 100:.1f}%")
-
-                    print("\n" + "=" * 50)
-                    print(f"{'Action-wise Performance (Test Set)':^50}")
-                    print("=" * 50)
-                    action_performance = []
-
-                    for action in range(4):
-                        total_loss = 0.0
-                        total_correct = 0
-
-                        for sample in test_data:
-                            loss, correct, pred = calculate_reward(
-                                sample['activity'], action, sample, tables.get("test"))
-
-                            total_loss += loss.item()
-                            total_correct += correct
-
-                        avg_loss = total_loss / len(test_data)
-                        accuracy = total_correct / len(test_data)
-                        action_performance.append((avg_loss, accuracy))
-
-                    headers = ["Action", "Avg Loss", "Accuracy", "RL Selection%"]
-                    print(f"\n{' | '.join(headers):^50}")
-                    print("-" * 50)
-                    for action, (loss, acc) in enumerate(action_performance):
-                        print(f"{action:^6} | {loss:^8.4f} | {acc:^8.4f} | {test_actions[action] * 100:^12.1f}%")
 
             print("-" * 50)
             print("预测最终的图数据集: \n")

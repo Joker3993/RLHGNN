@@ -2,7 +2,7 @@ import os
 import time
 
 from Pre_Train import Tran
-from rl_experiment import experiment_args
+from rl_experiment import SHARED_VERSIONS, experiment_args
 
 import random
 import numpy as np
@@ -19,12 +19,12 @@ def set_seed(seed):
     torch.backends.cudnn.benchmark = False
 
 
-def record_time(start_time, eventlog, seed, shared):
+def record_time(start_time, eventlog, seed, version):
     total_training_time_seconds = time.perf_counter() - start_time
 
     total_training_time_hours = total_training_time_seconds / 3600
 
-    folder = 'train_time/v5' if shared else 'train_time'
+    folder = f'train_time/{version}' if version in SHARED_VERSIONS else 'train_time'
     time_file_path = f'{folder}/{eventlog}/first_training_time_{seed}.txt'
     os.makedirs(f'{folder}/{eventlog}', exist_ok=True)
 
@@ -43,8 +43,8 @@ if __name__ == "__main__":
     for eventlog in args.datasets:
         for seed in args.seeds:
             start_total = time.perf_counter()
-            choices = ["shared"] if args.version == "v5" else range(4)
+            choices = ["shared"] if args.version in SHARED_VERSIONS else range(4)
             for choice in choices:
                 set_seed(seed)
-                Tran(eventlog, choice=choice, seed=seed).tran_main(options)
-            record_time(start_total, eventlog, seed, args.version == "v5")
+                Tran(eventlog, choice=choice, seed=seed, version=args.version).tran_main(options)
+            record_time(start_total, eventlog, seed, args.version)

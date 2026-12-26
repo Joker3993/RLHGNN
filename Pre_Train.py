@@ -23,7 +23,8 @@ warnings.filterwarnings("ignore", category=UserWarning)
 
 
 class Tran:
-    def __init__(self, eventlog, choice,seed):
+    def __init__(self, eventlog, choice, seed, version=None):
+        self._version = version
         self._evenlog = eventlog
         self._fold = 0
         self._choice = choice
@@ -268,7 +269,7 @@ class Tran:
 
             scheduler.step()
 
-        model_path = pretrain_path(args.dataset, self._seed, self._choice)
+        model_path = pretrain_path(args.dataset, self._seed, self._choice, version=self._version)
         model_path.parent.mkdir(parents=True, exist_ok=True)
         best_model.data_signature = signature
         torch.save(best_model, model_path)

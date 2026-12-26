@@ -13,11 +13,12 @@ DATASETS = [
     "bpi12w_complete", "p2p", "bpi12_all_complete", "BPI2020_Prepaid",
 ]
 SEEDS = [133, 188, 456, 789, 1666]
-VERSIONS = ["v0", "v1", "v2", "v3", "v4", "v5"]
+VERSIONS = ["v0", "v1", "v2", "v3", "v4", "v5", "v6"]
+SHARED_VERSIONS = ("v5", "v6")
 
 
 def add_hgnn_arguments(parser, *, final_model):
-    """V5 直接用共享模型预测，因此与最终 HGNN 使用相同的网络默认值。"""
+    """共享 HGNN 与最终模型使用相同的网络默认值。"""
     parser.add_argument("--hidden-dim", type=int, default=256, help="dim of hidden")
     parser.add_argument("--dropout", type=float, default=0.1 if final_model else 0.2, help="dropout")
     parser.add_argument("--num_layers", type=int, default=3 if final_model else 2, help="num_layers")
@@ -140,8 +141,17 @@ def check_graph_signature(dataset, graph_name):
     return signature
 
 
-def pretrain_path(dataset, seed, choice, fold=0):
-    return (Path("Pretrain") / f"action_{choice}_{seed}" / dataset /
+def file_digest(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def pretrain_path(dataset, seed, choice, fold=0, version=None):
+    root = Path("Pretrain/v6" if version == "v6" else "Pretrain")
+    return (root / f"action_{choice}_{seed}" / dataset /
             f"{dataset}_fold{fold}_model.pkl")
 
 
