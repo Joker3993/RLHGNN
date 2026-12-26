@@ -25,6 +25,7 @@ from reward_table import build_or_load, table_fingerprint
 from rl_experiment import (
     CosineSchedule, data_signature, experiment_args, extract_features,
     namespace, pretrain_path, routing_metrics, file_digest, SHARED_VERSIONS, FINETUNE_VERSIONS,
+    TUNED_VERSIONS, load_prefix_samples,
 )
 
 
@@ -425,10 +426,10 @@ if __name__ == '__main__':
     parser.add_argument("--iterations", type=int, default=50)
     parser.add_argument("--steps", type=int, help="每轮采样步数，按 1024 向上取整")
     parser.add_argument("--reuse-v6-pre", action="store_true",
-                        help="V7 使用同种子的 V6 共享 HGNN，保持初始权重一致")
+                        help="V7–V9 使用同种子的 V6 共享 HGNN，保持初始权重一致")
     ARGS = experiment_args(parser)
-    if ARGS.reuse_v6_pre and ARGS.version != "v7":
-        parser.error("--reuse-v6-pre 只用于 V7")
+    if ARGS.reuse_v6_pre and ARGS.version not in TUNED_VERSIONS:
+        parser.error("--reuse-v6-pre 只用于 V7–V9")
     pretrain_version = "v6" if ARGS.reuse_v6_pre else ARGS.version
     if ARGS.iterations < 1 or (ARGS.steps is not None and ARGS.steps < 1):
         parser.error("iterations and steps must be positive")
@@ -457,46 +458,19 @@ if __name__ == '__main__':
             with open(features_name_path, 'rb') as file:
                 features_name = pickle.load(file)
 
-            vocab_sizes = [np.load(path + "/" + features + "_info.npy",
-                                   allow_pickle=True)
-                           for features in features_name]
-
-            path = f"raw_dir/{eventlog}_{fold}/"
             print(f"feature name:{features_name}")
-
-            train_data = []
-            val_data = []
-            test_data = []
-
             signature = data_signature(eventlog, fold)
 
             # 微调版本只在最终微调结束后才做测试集选图与评估。
             split_names = ("train", "val") if ARGS.version in FINETUNE_VERSIONS else ("train", "val", "test")
-            for type in split_names:
-
-                path2 = os.path.join(path, "part2") if type == "train" else path
-                node_feature = {}
-                for name in features_name:
-                    feature_path = os.path.join(path2, name + '_' + str(fold) + f"_{type}.npy")
-                    att_list = np.load(feature_path, allow_pickle=True)
-                    node_feature[name] = att_list
-
-                label_path = os.path.join(path2, 'label' + '_' + str(fold) + f"_{type}.npy")
-                labels = np.load(label_path, allow_pickle=True)
-                print(f"{type} 样本数：{len(labels)}")
-
-                for i in range(len(labels)):
-                    data_dict = {}
-                    for name in features_name:
-                        data_dict[name] = node_feature[name][i]
-
-                    data_dict['label'] = labels[i]
-                    if type == 'train':
-                        train_data.append(data_dict)
-                    elif type == 'val':
-                        val_data.append(data_dict)
-                    elif type == 'test':
-                        test_data.append(data_dict)
+            datasets = {}
+            for split in split_names:
+                root = os.path.join(path, "part2") if split == "train" else path
+                datasets[split] = load_prefix_samples(root, fold, split, features_name, ARGS.version)
+                print(f"{split} 样本数：{len(datasets[split])}")
+            train_data, val_data = datasets["train"], datasets["val"]
+            test_data = datasets.get("test")
+            splits = list(datasets.items())
 
             device = get_device(0)
 
@@ -524,10 +498,6 @@ if __name__ == '__main__':
                 model_list = model_list * 4
 
             loss_func = nn.CrossEntropyLoss()
-
-            splits = [("train", train_data), ("val", val_data)]
-            if "test" in split_names:
-                splits.append(("test", test_data))
 
             # ========== 观测预计算 ==========
             # extract_features 只依赖样本、是纯函数，每个样本算一次即可。
@@ -607,8 +577,8 @@ if __name__ == '__main__':
 
             train_env = PrefixGraphEnv(train_data, table=tables.get("train"))
 
-            # V7 只调整 PPO。观测、奖励、每轮采样步数和验证选优沿用 V6。
-            tuned = ARGS.version == "v7"
+            # V8、V9 沿用 V7 超参数，只改变 PPO 的观测。
+            tuned = ARGS.version in TUNED_VERSIONS
             ppo_config = dict(
                 net_arch=[64, 64] if tuned else [256, 128, 64],
                 initial_lr=3e-4 if tuned else 1e-3,
@@ -620,6 +590,7 @@ if __name__ == '__main__':
             if tuned:
                 state_stats = {
                     "samples": len(train_data),
+                    "state_dim": int(train_env.observation_space.shape[0]),
                     "unique_states": len({get_obs(d).tobytes() for d in train_data}),
                     "single_event": sum(np.count_nonzero(d["activity"]) == 1 for d in train_data),
                 }

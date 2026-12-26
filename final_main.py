@@ -1,5 +1,6 @@
 from rl_experiment import (
-    FINETUNE_VERSIONS, add_hgnn_arguments, check_graph_signature, experiment_args, file_digest, namespace, pretrain_path,
+    FINETUNE_VERSIONS, TUNED_VERSIONS, add_hgnn_arguments, check_graph_signature,
+    experiment_args, file_digest, namespace, pretrain_path,
 )
 from utils import progress
 from pathlib import Path
@@ -198,7 +199,7 @@ def train_val(args, seed):
         # 恢复 PPO 计算奖励时使用的同一份共享模型，重新启用全部参数的梯度。
         metadata = json.loads((Path("graph_data") / dataset_name / "routing.json").read_text(encoding="utf8"))
         source_version = metadata.get("pretrain_version", args.version)
-        if source_version != args.version and (args.version, source_version) != ("v7", "v6"):
+        if source_version != args.version and not (args.version in TUNED_VERSIONS and source_version == "v6"):
             raise ValueError("选图记录中的预训练版本不匹配。")
         checkpoint = pretrain_path(args.dataset, seed, "shared", fold, source_version)
         if file_digest(checkpoint) != metadata["pretrain_digest"]:

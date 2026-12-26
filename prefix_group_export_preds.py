@@ -41,7 +41,7 @@ import gc
 import pickle
 import random
 from pathlib import Path
-from rl_experiment import add_version_argument, namespace
+from rl_experiment import add_version_argument, load_prefix_samples, namespace
 
 import numpy as np
 import torch
@@ -164,18 +164,15 @@ def export_ppo_actions(dataset, fold, seed, args, device):
     with open(features_path, "rb") as handle:
         features_name = pickle.load(handle)
 
-    node_features = {
-        name: np.load(raw_path / f"{name}_{fold}_test.npy", allow_pickle=True) for name in features_name
-    }
-    labels = np.load(raw_path / f"label_{fold}_test.npy", allow_pickle=True)
+    samples = load_prefix_samples(raw_path, fold, "test", features_name, args.version)
+    labels = [sample["label"] for sample in samples]
 
     ckpt = resolve_ckpt(Path(args.rl_root) / namespace(args.version) / dataset / f"PPO_best_model_fold{fold}_seed{seed}")
     policy = PPO.load(str(ckpt), device=device)
     extractor = final_policy(dataset, fold, version=args.version)
 
     actions = np.empty(len(labels), dtype=np.int64)
-    for index in range(len(labels)):
-        sample = {name: node_features[name][index] for name in features_name}
+    for index, sample in enumerate(samples):
         action, _ = policy.predict(extractor.extract_features(sample), deterministic=True)
         action = int(action)
         if action < 0 or action >= len(FIXED_METHODS):

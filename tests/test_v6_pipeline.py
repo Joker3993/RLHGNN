@@ -1,4 +1,4 @@
-"""在临时目录用小型事件日志验证 V6 和 V7。运行 python -m unittest discover -s tests。"""
+"""在临时目录用小型事件日志验证 V6 至 V9。运行 python -m unittest discover -s tests。"""
 import json
 import os
 from pathlib import Path
@@ -13,7 +13,9 @@ import torch
 
 from env_train import PrefixGraphEnv
 from reward_table import RewardTable
-from rl_experiment import CosineSchedule, extract_features, file_digest, pretrain_path
+from rl_experiment import (
+    CosineSchedule, attach_prefix_history, extract_features, file_digest, pretrain_path, topology_features,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +37,42 @@ class TestV6(unittest.TestCase):
         self.assertAlmostEqual(schedule(1), 0.0003)
         self.assertAlmostEqual(schedule(0.5), 0.00015)
         self.assertAlmostEqual(schedule(0), 0)
+
+    def test_history_before_cropping(self):
+        windows = [[0, 3], [3, 1], [1, 2], [2, 1], [1, 2], [0, 1], [1, 2]]
+        samples = [dict(activity=row, duration=[1, 2], start_duration=[1, 3]) for row in windows]
+        attach_prefix_history(samples, ["A"] * 5 + ["B"] * 2)
+        self.assertEqual([s["_history"] for s in samples],
+                         [(1, 1), (2, 2), (3, 3), (4, 3), (5, 3), (1, 1), (2, 2)])
+        a, b = samples[4], samples[6]
+        self.assertEqual(extract_features(a, "v7"), extract_features(b, "v7"))
+        v8 = extract_features(a, "v8")
+        self.assertNotEqual(v8, extract_features(b, "v8"))
+        np.testing.assert_allclose(v8[-6:], [1, 2, 3, np.log1p(5), np.log1p(3), 0.4])
+        self.assertEqual(extract_features(samples[0], "v8")[-6:-4], [0, 2])
+        self.assertEqual(v8[:-6], extract_features(a, "v7"))
+        self.assertEqual(v8, extract_features(a, "v9")[:-13])
+        self.assertEqual(v8, extract_features(dict(a, label=999, resource=[9, 8]), "v8"))
+        swapped = dict(a, duration=[2, 1])
+        self.assertEqual(extract_features(a, "v7"), extract_features(swapped, "v7"))
+        self.assertNotEqual(v8, extract_features(swapped, "v8"))
+        with self.assertRaises(ValueError):
+            attach_prefix_history(samples, ["A"])
+        with self.assertRaises(ValueError):
+            attach_prefix_history(samples[:1] + [b], ["A", "A"])
+        with self.assertRaises(ValueError):
+            attach_prefix_history([samples[0], samples[5], samples[0]], ["A", "B", "A"])
+
+    def test_graph_topology(self):
+        # 0→3、2→1 两条重复边，跨度分别为 3 和 1。
+        np.testing.assert_allclose(topology_features([1, 2, 1, 3]),
+                                   [np.log1p(2), 0.5, 3, 2, 0, 2, 2, 2, 0, 3, 2, 3, 1])
+        np.testing.assert_allclose(topology_features([1, 1])[:5],
+                                   [np.log1p(1), 0, 0, 0, np.log1p(1)])
+        single = [0] * 5 + [1] * 8
+        self.assertEqual(topology_features([1]), single)
+        sample = dict(activity=[0, 0, 1], duration=[0, 0, 1], start_duration=[0, 0, 1], _history=(1, 1))
+        self.assertEqual(extract_features(sample, "v9")[-13:], single)
 
     def test_prefix_reward(self):
         losses = np.array([[1., 2., 3., 4.]], dtype=np.float32)
@@ -91,23 +129,28 @@ class TestV6(unittest.TestCase):
         self.assertEqual(after.policy_digest, file_digest(policy))
         self.assertTrue(any(not torch.equal(a, b) for a, b in zip(before.parameters(), after.parameters())))
 
-        # 同一预训练权重只改变 PPO 配置，V6 权重和测试集都不能被覆盖。
-        stage("env_train", "--reuse-v6-pre", "--iterations", "2", "--steps", "1024", version="v7")
-        v7 = json.loads(Path("RL_model/v7/p2p/routing_seed133.json").read_text())
-        self.assertEqual(v7["ppo_config"], {"net_arch": [64, 64], "initial_lr": 0.0003,
-                                            "batch_size": 64, "n_epochs": 5, "ent_coef": 0.005})
-        self.assertNotIn("test", v7)
-        route = json.loads(Path("graph_data/v7/p2p_0_seed133/routing.json").read_text())
-        self.assertEqual(route["pretrain_version"], "v6")
-        self.assertEqual(route["pretrain_digest"], initial_digest)
-        stage("final_main", *train_options, version="v7")
-        self.assertFalse(Path("graph_data/v7/p2p_0_seed133/test_graphs").exists())
-        self.assertEqual(file_digest(checkpoint), initial_digest)
-        self.assertEqual(file_digest(policy), metadata["policy_digest"])
+        # 同一预训练权重、同一套 PPO 超参数，只有观测发生变化。
+        for version, dimension in (("v7", 24), ("v8", 32), ("v9", 45)):
+            with self.subTest(version=version):
+                stage("env_train", "--reuse-v6-pre", "--iterations", "2", "--steps", "1024", version=version)
+                report = json.loads(Path(f"RL_model/{version}/p2p/routing_seed133.json").read_text())
+                self.assertEqual(report["ppo_config"], {"net_arch": [64, 64], "initial_lr": 0.0003,
+                                                        "batch_size": 64, "n_epochs": 5, "ent_coef": 0.005})
+                self.assertEqual(report["train_states"]["state_dim"], dimension)
+                self.assertNotIn("test", report)
+                folder = Path(f"graph_data/{version}/p2p_0_seed133")
+                route = json.loads((folder / "routing.json").read_text())
+                self.assertEqual(route["pretrain_version"], "v6")
+                self.assertEqual(route["pretrain_digest"], initial_digest)
+                stage("final_main", *train_options, version=version)
+                self.assertFalse((folder / "test_graphs").exists())
+                self.assertEqual(file_digest(checkpoint), initial_digest)
+                self.assertEqual(file_digest(policy), metadata["policy_digest"])
 
         held_out.rename(test_labels)
-        stage("metrics_final", version="v7")
-        self.assertTrue(Path("result_final_train/v7/p2p/p2p_summary.txt").is_file())
+        for version in ("v7", "v8", "v9"):
+            stage("metrics_final", version=version)
+            self.assertTrue(Path(f"result_final_train/{version}/p2p/p2p_summary.txt").is_file())
         stage("metrics_final")
         self.assertTrue((graphs / "test_graphs").is_file())
         self.assertTrue(Path("result_final_train/v6/p2p/p2p_summary.txt").is_file())

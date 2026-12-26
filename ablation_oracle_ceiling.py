@@ -2,7 +2,7 @@ import argparse
 import os
 import pickle
 from pathlib import Path
-from rl_experiment import add_version_argument, namespace
+from rl_experiment import add_version_argument, load_prefix_samples, namespace
 
 import numpy as np
 import pandas as pd
@@ -78,15 +78,8 @@ def predict_policy_actions(dataset_name, fold, seed, policy_root, device, versio
     with open(features_path, "rb") as features_file:
         features_name = pickle.load(features_file)
 
-    node_features = {
-        name: np.load(raw_path / f"{name}_{fold}_test.npy", allow_pickle=True)
-        for name in features_name
-    }
-    labels = np.load(raw_path / f"label_{fold}_test.npy", allow_pickle=True)
-    samples = [
-        {**{name: node_features[name][idx] for name in features_name}, "label": labels[idx]}
-        for idx in range(len(labels))
-    ]
+    samples = load_prefix_samples(raw_path, fold, "test", features_name, version)
+    labels = [sample["label"] for sample in samples]
 
     policy = PPO.load(str(checkpoint_path), device=device)
     feature_extractor = final_policy(dataset_name, fold, version=version)

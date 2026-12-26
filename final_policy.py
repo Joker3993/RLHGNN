@@ -8,7 +8,9 @@ import dgl
 import torch
 from tqdm import tqdm
 from build_graph import build_graph
-from rl_experiment import FINETUNE_VERSIONS, data_signature, extract_features, file_digest, namespace
+from rl_experiment import (
+    FINETUNE_VERSIONS, data_signature, extract_features, file_digest, load_prefix_samples, namespace,
+)
 
 
 class final_policy:
@@ -101,11 +103,7 @@ class final_policy:
             marker.write_text("building", encoding="utf8")
         for split in splits:
             print(f"[PPO 选图] {eventlog} | {self.output_suffix} | {split}", flush=True)
-            features = {name: np.load(path / f"{name}_{fold}_{split}.npy")
-                        for name in self.features_name}
-            targets = np.load(path / f"label_{fold}_{split}.npy")
-            samples = [{name: data[i] for name, data in features.items()} | {"label": label}
-                       for i, label in enumerate(targets)]
+            samples = load_prefix_samples(path, fold, split, self.features_name, self.version)
             graphs, labels, counts = self.generate_optimal_graphs(
                 samples, self.features_name, rl_model, self.device)
             print(f"{split} action counts: {counts}")

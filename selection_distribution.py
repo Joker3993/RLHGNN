@@ -7,8 +7,7 @@ Selection distribution 统计脚本（纯推理，不训练）
 
 要点：
 - 不重新训练：只加载已有的 PPO 权重做 deterministic 推理（无梯度、无 update）
-- 不构建图、不加载 GNN：观测量只由 raw_dir 里的 activity / duration 计算，
-  与 env_train.PrefixGraphEnv.extract_features 完全一致
+- 指定 --version 时使用与 PPO 训练相同的状态特征，V9 仅计算边统计，无需加载 HGNN
 - CPU 即可运行，分钟级
 
 一键全量统计（默认行为，无需任何参数）：
@@ -21,6 +20,7 @@ Selection distribution 统计脚本（纯推理，不训练）
         # 同时输出 train / val / test 分项，并汇总成 跨 seed 的 mean ± std
 
 常用变体：
+    python selection_distribution.py --version v9          # 统计 V9 策略并单独保存
     python selection_distribution.py --source both          # 同时统计 full 与 part2 两种样本口径
     python selection_distribution.py -d OTC -d p2p          # 只统计指定数据集
     python selection_distribution.py -d OTC -s 133 -s 188   # 只统计指定 seed
@@ -58,6 +58,9 @@ import numpy as np
 
 warnings.filterwarnings("ignore")
 
+from rl_experiment import (
+    HISTORY_VERSIONS, add_version_argument, extract_features as version_features, load_prefix_samples,
+)
 from utils import calculate_entropy, calculate_longest_consecutive_subsequence
 
 NUM_ACTIONS = 4
@@ -279,12 +282,12 @@ def discover_models(model_root="RL_model"):
 
 
 def load_observations(dataset, fold, split, source="full", raw_root="raw_dir",
-                      max_samples=None, fast_obs=True):
+                      max_samples=None, fast_obs=True, version=None):
     """读取 raw_dir 特征并构造观测（与 env_train 一致）。
 
     source='full'  -> raw_dir/<dataset>_<fold>/<col>_<fold>_<split>.npy
                       （final_policy 生成最终图数据集时使用的全部样本）
-    source='part2' -> raw_dir/<dataset>_<fold>/part2/...（env_train 训练/评估所用的后半份）
+    source='part2' -> raw_dir/<dataset>_<fold>/part2/...（版本化实验只有 PPO 的训练集在此目录）
 
     返回 (obs, n, features_name)；obs 为 shape=(n, d) 的 float32 矩阵（不满足等长时退化为 list）。
     """
@@ -296,6 +299,14 @@ def load_observations(dataset, fold, split, source="full", raw_root="raw_dir",
 
     with open(os.path.join(path, "features_name.npy"), "rb") as f:
         features_name = pickle.load(f)
+
+    if version is not None:
+        names = ["activity", "duration"]
+        if version in HISTORY_VERSIONS:
+            names.append("start_duration")
+        samples = load_prefix_samples(base, fold, split, names, version)[:max_samples]
+        obs = np.asarray([version_features(sample, version) for sample in samples], dtype=np.float32)
+        return obs, len(samples), features_name
 
     label_path = os.path.join(base, f"label_{fold}_{split}.npy")
     if not os.path.exists(label_path):
@@ -388,7 +399,7 @@ def main():
     parser.add_argument("--splits", nargs="+", default=["train", "val", "test"],
                         choices=["train", "val", "test"], help="要统计的划分")
     parser.add_argument("--source", choices=["full", "part2", "both"], default="full",
-                        help="full=final_policy 使用的全部样本（默认）；part2=env_train 训练/评估所用的一半；both=两者都统计")
+                        help="full=final_policy 使用的全部样本（默认）；part2=PPO 选图训练集；both=两者都统计")
     parser.add_argument("--model-root", default="RL_model", help="RL 模型目录")
     parser.add_argument("--raw-root", default="raw_dir", help="raw_dir 路径")
     parser.add_argument("--out-dir", default="selection_dist", help="结果输出目录")
@@ -399,7 +410,11 @@ def main():
                         help="关闭向量化观测构造，完全逐条（最保守，速度较慢）")
     parser.add_argument("--dump-actions", action="store_true",
                         help="额外导出逐样本动作序列（int8），可用于与 graph_data/ 交叉核对")
+    add_version_argument(parser)
     args = parser.parse_args()
+    if args.version:
+        args.model_root = os.path.join(args.model_root, args.version)
+        args.out_dir = os.path.join(args.out_dir, args.version)
     fast_obs = not args.no_fast_obs
 
     models = discover_models(args.model_root)
@@ -440,10 +455,12 @@ def main():
                 # ---- 1) 该组的观测只构造一次，供本组所有 seed 复用，随后释放 ----
                 obs_by_split = {}
                 for split in args.splits:
+                    if args.version and source == "part2" and split != "train":
+                        continue
                     try:
                         obs_by_split[split] = load_observations(
                             dataset, fold, split, source, args.raw_root,
-                            args.max_samples, fast_obs,
+                            args.max_samples, fast_obs, args.version,
                         )
                     except FileNotFoundError as exc:
                         skipped.append(f"{dataset}/{source}/{split}: {exc}")
