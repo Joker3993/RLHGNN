@@ -3,12 +3,14 @@ import argparse
 
 import numpy as np
 
+from utils import calculate_entropy, calculate_longest_consecutive_subsequence
+
 DATASETS = [
     "bpi13_closed_problems", "bpi13_problems", "OTC", "bpi13_incidents",
     "bpi12w_complete", "p2p", "bpi12_all_complete", "BPI2020_Prepaid",
 ]
 SEEDS = [133, 188, 456, 789, 1666]
-VERSIONS = ["v0"]
+VERSIONS = ["v0", "v1"]
 
 
 def experiment_args(parser=None):
@@ -45,3 +47,32 @@ def routing_metrics(correct, actions):
         "oracle_gap": float(oracle - routed),
         "disagreement": float(oracle - correct.all(axis=1).mean()),
     }
+
+
+def extract_features(sample, version=None):
+    """Keep the padded sequence width fixed, mask only the statistics in v1+."""
+    sequence = np.asarray(sample["activity"])
+    duration = np.asarray(sample.get("duration", np.zeros_like(sequence)))
+    baseline = version in (None, "v0")
+    if baseline:
+        activity = sequence
+    else:
+        valid = sequence != 0
+        activity = sequence[valid]
+        duration = duration[valid]
+
+    first = activity[:3].tolist()
+    last = activity[-3:].tolist()
+    first += [0] * (3 - len(first))
+    last = [0] * (3 - len(last)) + last
+    longest = calculate_longest_consecutive_subsequence(activity)
+    if not baseline and len(activity) == 1:
+        longest = 1
+    if not len(duration):
+        duration = np.zeros(1)
+    features = [
+        *sequence, len(activity), len(np.unique(activity)), *first, *last,
+        calculate_entropy(activity), longest,
+        np.mean(duration), np.max(duration), np.min(duration),
+    ]
+    return features

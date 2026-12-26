@@ -7,7 +7,7 @@ import dgl
 import torch
 from tqdm import tqdm
 from build_graph import build_graph
-from utils import calculate_entropy, calculate_longest_consecutive_subsequence
+from rl_experiment import extract_features
 
 
 class final_policy:
@@ -26,41 +26,7 @@ class final_policy:
             return torch.device('cpu')
 
     def extract_features(self, current_prefix_all_attr):
-
-        activity = current_prefix_all_attr.get('activity', [])
-        duration = current_prefix_all_attr.get('duration', [])
-
-        length = len(activity)
-
-        unique_activities = len(np.unique(activity))
-
-        unique, counts = np.unique(activity, return_counts=True)
-        activity_counts = counts.tolist()
-
-        top3 = activity[:3].tolist() if len(activity) >= 3 else activity.tolist()
-        last3 = activity[-3:].tolist() if len(activity) >= 3 else activity.tolist()
-
-        activity_entropy = calculate_entropy(activity)
-        longest_subsequence = calculate_longest_consecutive_subsequence(activity)
-
-        avg_duration = np.mean(duration)
-        max_duration = np.max(duration)
-        min_duration = np.min(duration)
-
-        features = [
-            *activity,
-            length,
-            unique_activities,
-            *top3,
-            *last3,
-            activity_entropy,
-            longest_subsequence,
-            avg_duration,
-            max_duration,
-            min_duration
-        ]
-
-        return features
+        return extract_features(current_prefix_all_attr, self.version)
 
     def generate_optimal_graphs(self, dataset, features_name, rl_model, device):
 

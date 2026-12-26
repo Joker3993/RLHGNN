@@ -23,7 +23,7 @@ from torch import nn, optim
 from build_graph import build_graph
 from final_policy import final_policy
 from reward_table import build_or_load, table_fingerprint
-from utils import calculate_entropy, calculate_longest_consecutive_subsequence
+from rl_experiment import extract_features
 
 
 def get_device(gpu):
@@ -31,43 +31,6 @@ def get_device(gpu):
         return torch.device(f'cuda:{gpu}')
     else:
         return torch.device('cpu')
-
-
-def extract_features(current_prefix_all_attr):
-    activity = current_prefix_all_attr.get('activity', [])
-    duration = current_prefix_all_attr.get('duration', [])
-
-    length = len(activity)
-
-    unique_activities = len(np.unique(activity))
-
-    unique, counts = np.unique(activity, return_counts=True)
-    activity_counts = counts.tolist()
-
-    top3 = activity[:3].tolist() if len(activity) >= 3 else activity.tolist()
-    last3 = activity[-3:].tolist() if len(activity) >= 3 else activity.tolist()
-
-    activity_entropy = calculate_entropy(activity)
-    longest_subsequence = calculate_longest_consecutive_subsequence(activity)
-
-    avg_duration = np.mean(duration)
-    max_duration = np.max(duration)
-    min_duration = np.min(duration)
-
-    features = [
-        *activity,
-        length,
-        unique_activities,
-        *top3,
-        *last3,
-        activity_entropy,
-        longest_subsequence,
-        avg_duration,
-        max_duration,
-        min_duration
-    ]
-
-    return features
 
 
 def evaluate_gnn(P_graph, attr_label, action):
@@ -104,7 +67,7 @@ def get_obs(attr_label):
     obs = attr_label.get('_obs')
     if obs is not None:
         return obs
-    return extract_features(attr_label)
+    return np.asarray(extract_features(attr_label, attr_label.get("_version")), dtype=np.float32)
 
 
 class PrefixGraphEnv(gym.Env):
@@ -127,7 +90,9 @@ class PrefixGraphEnv(gym.Env):
 
         self.action_space = spaces.Discrete(4)
 
-        self.observation_space = spaces.Box(low=0, high=activity_info, shape=(mean_len + 7 + 6,), dtype=np.float32)
+        self.observation_space = spaces.Box(
+            low=-np.inf, high=np.inf, shape=(len(get_obs(data_prefix[0])),), dtype=np.float32
+        )
 
     def reset(self, **kwargs):
 
@@ -349,7 +314,7 @@ def verify_reward_table(tables, model_list, device, features_name, splits, k=Non
             print(f"  [SKIP] obs   {name:5s}: legacy 模式未做观测预计算")
             continue
         bad = sum(1 for d in dataset
-                  if not np.array_equal(np.asarray(extract_features(d), dtype=np.float32), d['_obs']))
+                  if not np.array_equal(np.asarray(extract_features(d, d.get("_version")), dtype=np.float32), d['_obs']))
         print(f"  [{'PASS' if bad == 0 else 'FAIL'}] obs   {name:5s}: "
               f"{len(dataset) - bad}/{len(dataset)} 逐位一致")
         ok &= (bad == 0)
@@ -468,11 +433,6 @@ if __name__ == '__main__':
                            for features in features_name]
 
             path = f"raw_dir/{eventlog}_{fold}/"
-            with open(path + "mean_trace.npy", 'rb') as f:
-                mean_len = pickle.load(f)
-
-            activity_info = np.load(path + "activity_info.npy", allow_pickle=True)
-
             print(f"feature name:{features_name}")
 
             train_data = []
@@ -531,9 +491,10 @@ if __name__ == '__main__':
             for name, dataset in splits:
                 for i, d in enumerate(dataset):
                     d['_tid'] = i
+                    d['_version'] = ARGS.version
                     # legacy 模式下不预计算观测，让 --legacy-reward 成为可以对照的原始路径
                     if not ARGS.legacy_reward:
-                        d['_obs'] = np.asarray(extract_features(d), dtype=np.float32)
+                        d['_obs'] = np.asarray(extract_features(d, d.get("_version")), dtype=np.float32)
                 if not ARGS.legacy_reward:
                     print(f"  {name}: {len(dataset)} 个样本观测已预计算")
 

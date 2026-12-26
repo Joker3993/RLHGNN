@@ -1,6 +1,4 @@
 import numpy as np
-import torch
-import numpy as np
 import math
 
 def encode_map(input_array):
@@ -52,6 +50,7 @@ def get_prefix_sequence_label(sequence):
 
 
 def compute_accuracy(logits, labels):
+    import torch
     _, predicted = torch.max(logits, 1)
     correct = (predicted == labels).sum().item()
     accuracy = correct / labels.size(0)
