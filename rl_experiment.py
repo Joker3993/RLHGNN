@@ -10,7 +10,7 @@ DATASETS = [
     "bpi12w_complete", "p2p", "bpi12_all_complete", "BPI2020_Prepaid",
 ]
 SEEDS = [133, 188, 456, 789, 1666]
-VERSIONS = ["v0", "v1", "v2"]
+VERSIONS = ["v0", "v1", "v2", "v3"]
 
 
 def experiment_args(parser=None):

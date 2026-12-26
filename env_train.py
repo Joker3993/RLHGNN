@@ -75,6 +75,7 @@ class PrefixGraphEnv(gym.Env):
         super(PrefixGraphEnv, self).__init__()
         self.data = data_prefix
         self.table = table
+        self.version = data_prefix[0].get("_version")
         self.current_prefix = None
         self.current_label = None
         self.current_prefix_all_attr = None
@@ -116,14 +117,15 @@ class PrefixGraphEnv(gym.Env):
         loss, correct, pred = calculate_reward(self.current_prefix, action, self.current_prefix_all_attr, self.table)
         current_loss = loss.item()
 
-        # 将当前样本结果加入batch缓存
-        self.batch_buffer.append((current_loss, pred, self.current_label))
-
-        # 记录当前动作性能
         self.action_performance[action]['count'] += 1
         if correct:
             self.action_performance[action]['correct'] += 1
 
+        if self.version == "v3":
+            reward = -current_loss
+            return get_obs(self.current_prefix_all_attr), reward, True, False, {}
+
+        self.batch_buffer.append((current_loss, pred, self.current_label))
         beta = beta_value
 
         # 缓存未满，检查是否已经遍历完所有训练样本
