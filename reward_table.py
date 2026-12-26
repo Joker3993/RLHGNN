@@ -26,7 +26,7 @@ import numpy as np
 # 只要改了"reward 是怎么算的"（evaluate_gnn 的逻辑、loss_func 的类型/超参、
 # build_graph 的语义），就必须把这里 +1，否则旧表会被静默复用。
 # v2: 指纹改为对数据内容做哈希（v1 用的是 label 文件 mtime）。
-TABLE_SCHEMA_VERSION = "v2"
+TABLE_SCHEMA_VERSION = "v3-valid-nodes"
 
 
 def model_fingerprint(paths, salt=""):

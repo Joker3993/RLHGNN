@@ -34,11 +34,12 @@ class MyDataset(DGLDataset):
         self.Positive_graph, self.labels = self.load_graph(raw_dir_new)
 
     def load_graph(self, path):
-        Positive_graph_path = os.path.join(path, "part1/" + f"Positive_graph_{self.type}_choice_{self.choice}")
+        root = path if self.type == "test" else os.path.join(path, "part1")
+        Positive_graph_path = os.path.join(root, f"Positive_graph_{self.type}_choice_{self.choice}")
         Positive_graph, laebls_dict_1 = dgl.load_graphs(Positive_graph_path)
 
         labels = laebls_dict_1['labels']
-        print("加载一半数据：-----------")
+        print("加载预训练数据：-----------")
         print(f"样本数 ：{len(labels)}")
 
         return Positive_graph, labels

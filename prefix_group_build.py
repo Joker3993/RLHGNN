@@ -284,17 +284,11 @@ def build_manifest_rows(
 # IO
 # ---------------------------------------------------------------------------
 def read_case_sequences(csv_path, encoding):
-    """按上游同样的顺序读回 (case_id, 活动序列)。
+    """新版按字符串案例编号排序，旧版沿用 pandas 的类型推断。"""
+    import pandas as pd
 
-    顺序很关键：ProcessEventlog_one_graph.timestamp_transform() 用
-    ``event_log.groupby('case')``（默认 sort=True）逐案例处理后 pd.concat 回去，
-    因此后续 groupby('case', sort=False) 生成前缀时，案例顺序其实是**按 case 键排序**后的
-    顺序，而不是 CSV 里的时间顺序。这里用默认 sort=True 的 groupby 复刻同一顺序；
-    案例内事件顺序不动（CSV 内已按时间排好）。
-    """
-    import pandas as pd  # 延迟导入：只有 IO 需要 pandas，便于纯逻辑部分单独复用
-
-    df = pd.read_csv(csv_path, sep=",", header=0, index_col=False, encoding=encoding)
+    dtype = str if os.path.exists(os.path.join(os.path.dirname(csv_path), "encoding.json")) else None
+    df = pd.read_csv(csv_path, encoding=encoding, dtype=dtype)
     for column in ("case", "activity"):
         if column not in df.columns:
             raise ValueError(f"{csv_path} 缺少列 {column!r}")
