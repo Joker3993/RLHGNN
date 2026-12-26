@@ -41,6 +41,7 @@ import gc
 import pickle
 import random
 from pathlib import Path
+from rl_experiment import add_version_argument, namespace
 
 import numpy as np
 import torch
@@ -140,7 +141,7 @@ def load_fixed_model(dataset, fold, seed, choice, args, device):
 
 
 def load_rl_hgnn_model(dataset, fold, seed, args, device):
-    ckpt = Path(args.final_root) / dataset / f"seed{seed}" / f"{dataset}_fold{fold}_seed{seed}_model.pkl"
+    ckpt = Path(args.final_root) / namespace(args.version) / dataset / f"seed{seed}" / f"{dataset}_fold{fold}_seed{seed}_model.pkl"
     if not ckpt.exists():
         raise FileNotFoundError(f"缺少 RLHGNN 权重：{ckpt}（先跑 final_main.py）")
     model = torch.load(str(ckpt), map_location=device, weights_only=False)
@@ -168,9 +169,9 @@ def export_ppo_actions(dataset, fold, seed, args, device):
     }
     labels = np.load(raw_path / f"label_{fold}_test.npy", allow_pickle=True)
 
-    ckpt = resolve_ckpt(Path(args.rl_root) / dataset / f"PPO_best_model_fold{fold}_seed{seed}")
+    ckpt = resolve_ckpt(Path(args.rl_root) / namespace(args.version) / dataset / f"PPO_best_model_fold{fold}_seed{seed}")
     policy = PPO.load(str(ckpt), device=device)
-    extractor = final_policy(dataset, fold)
+    extractor = final_policy(dataset, fold, version=args.version)
 
     actions = np.empty(len(labels), dtype=np.int64)
     for index in range(len(labels)):
@@ -211,7 +212,7 @@ def export_dataset(dataset, args, device):
     expected_labels = manifest["label"].to_numpy().astype(np.int64)
     n_rows = len(manifest)
 
-    out_dir = Path(args.output_root) / "preds" / dataset
+    out_dir = Path(args.output_root) / namespace(args.version) / "preds" / dataset
     out_dir.mkdir(parents=True, exist_ok=True)
 
     buffer = {
@@ -255,7 +256,7 @@ def export_dataset(dataset, args, device):
             notes.append(f"seed={seed} ppo: rows={len(actions)} labels_ok=1")
 
         if not args.skip_rl_hgnn:
-            dgl_dataset = FinalDataset(name=f"{dataset}_{args.fold}_seed{seed}", type="test")
+            dgl_dataset = FinalDataset(name=f"{namespace(args.version)}{dataset}_{args.fold}_seed{seed}", type="test")
             loader = make_loader(dgl_dataset, args.batch_size, device)
             model = load_rl_hgnn_model(dataset, args.fold, seed, args, device)
             labels, preds = predict_loader(model, loader, device)
@@ -323,6 +324,7 @@ def main():
     parser.add_argument("--skip-fixed", action="store_true", help="不导出 4 个固定结构")
     parser.add_argument("--skip-rl-hgnn", action="store_true", help="不导出 RLHGNN")
     parser.add_argument("--skip-ppo", action="store_true", help="不导出 PPO 动作")
+    add_version_argument(parser)
     args = parser.parse_args()
 
     device = get_device(args.gpu)

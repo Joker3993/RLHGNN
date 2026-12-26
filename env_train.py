@@ -75,6 +75,8 @@ class PrefixGraphEnv(gym.Env):
         super(PrefixGraphEnv, self).__init__()
         self.data = data_prefix
         self.table = table
+        if not data_prefix:
+            raise ValueError("PPO requires a non-empty prefix split")
         self.version = data_prefix[0].get("_version")
         self.current_prefix = None
         self.current_label = None
@@ -95,7 +97,9 @@ class PrefixGraphEnv(gym.Env):
             low=-np.inf, high=np.inf, shape=(len(get_obs(data_prefix[0])),), dtype=np.float32
         )
 
-    def reset(self, **kwargs):
+    def reset(self, *, seed=None, options=None):
+        super().reset(seed=seed)
+        self.batch_buffer.clear()
 
         if self.current_index >= len(self.data):
             self.current_index = 0
@@ -137,7 +141,7 @@ class PrefixGraphEnv(gym.Env):
             return get_obs(self.current_prefix_all_attr), reward, True, False, {}
 
         self.batch_buffer.append((current_loss, pred, self.current_label))
-        beta = beta_value
+        beta = 2.0
 
         # 缓存未满，检查是否已经遍历完所有训练样本
         if len(self.batch_buffer) < self.batch_size:
@@ -420,8 +424,7 @@ if __name__ == '__main__':
 
     seed_list = ARGS.seeds
     list_eventlog = ARGS.datasets
-    beta_value = 2
-    print(f"beta:{beta_value}")
+    print(f"PPO version: {ARGS.version or 'v0'}")
 
     for eventlog in list_eventlog:
         for seed in seed_list:
@@ -569,7 +572,9 @@ if __name__ == '__main__':
                         except OSError:
                             pass
                     print(f"  已删除本次新写入的 {len(written)} 个缓存文件，避免下次静默复用")
-                sys.exit(rc)
+                if rc:
+                    sys.exit(rc)
+                continue
 
             train_env = PrefixGraphEnv(train_data, table=tables.get("train"))
 
@@ -601,6 +606,7 @@ if __name__ == '__main__':
                 policy_kwargs=policy_kwargs,
             )
 
+            model.experiment_version = ARGS.version or "v0"
             best_val_accuracy = -1.0
             patience = 5
             no_improve_epochs = 0

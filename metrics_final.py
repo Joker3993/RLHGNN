@@ -73,7 +73,7 @@ def Final_test(args, seed):
 
     model_path = path + '/' + str(args.dataset) + f'_fold{fold}_seed{seed}' + '_model.pkl'
 
-    model = torch.load(model_path, weights_only=False)
+    model = torch.load(model_path, map_location=device, weights_only=False)
     model.to(device)
 
     model.eval()

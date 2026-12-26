@@ -34,6 +34,9 @@ class final_policy:
         labels = []
         action_counts = [0] * 4
 
+        saved_version = getattr(rl_model, "experiment_version", None)
+        if saved_version and saved_version != (self.version or "v0"):
+            raise ValueError(f"Expected {self.version or 'v0'} policy, got {saved_version}")
         rl_model.policy.eval()
 
         with torch.no_grad():
@@ -100,7 +103,15 @@ class final_policy:
 
         # rl_model = DQN.load(f"./RL_model/{eventlog}/DQN_best_model_{fold}", device=self.device)
         if self.model_path is None:
-            self.model_path = f"./RL_model/{eventlog}/PPO_best_model_{fold}"
+            if self.version:
+                if not self.output_suffix:
+                    raise ValueError("Versioned inference requires model_path or a seed suffix")
+                self.model_path = (
+                    f"./RL_model/{self.version}/{eventlog}/"
+                    f"PPO_best_model_fold{fold}_{self.output_suffix}"
+                )
+            else:
+                self.model_path = f"./RL_model/{eventlog}/PPO_best_model_{fold}"
         rl_model = PPO.load(self.model_path, device=self.device)
 
         train_graphs, train_labels, train_actions = self.generate_optimal_graphs(train_data, self.features_name,

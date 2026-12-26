@@ -42,6 +42,7 @@ import argparse
 import math
 import pickle
 from pathlib import Path
+from rl_experiment import add_version_argument, namespace
 
 import numpy as np
 
@@ -597,11 +598,13 @@ def main():
     parser.add_argument(
         "--include-all", action="store_true", help="额外输出整体（ALL）一行，便于与 metrics_final.py 对账"
     )
+    add_version_argument(parser)
     args = parser.parse_args()
 
     import pandas as pd
 
-    output_dir = Path(args.root) / "metrics"
+    experiment_root = Path(args.root) / namespace(args.version)
+    output_dir = experiment_root / "metrics"
     output_dir.mkdir(parents=True, exist_ok=True)
 
     per_seed_all, mcnemar_all, wilcoxon_all, did_all, actions_all = [], [], [], [], []
@@ -614,7 +617,7 @@ def main():
             print(f"跳过 {dataset}：{error}")
             continue
 
-        predictions = load_predictions(dataset, args.root, args.fold, args.seeds, context)
+        predictions = load_predictions(dataset, experiment_root, args.fold, args.seeds, context)
         if not predictions:
             print(f"跳过 {dataset}：没有可用的预测文件")
             continue

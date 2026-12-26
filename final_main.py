@@ -286,7 +286,7 @@ def train_val(args, seed):
     model.load_state_dict(best_state)
     torch.save(model, model_path)
 
-    check_model = torch.load(model_path, weights_only=False)
+    check_model = torch.load(model_path, map_location=device, weights_only=False)
     val_loss, val_accuracy, val_f1 = validate(check_model, loss_func, val_loader, device, len(dataset_val))
     print('-' * 89)
     print(f'Best_Epoch [{best_epoch:d}/{args.num_epochs}].In best model: Validation Loss: {val_loss:.3f}')

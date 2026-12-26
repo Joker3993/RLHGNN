@@ -2,6 +2,7 @@ import argparse
 import os
 import pickle
 from pathlib import Path
+from rl_experiment import add_version_argument, namespace
 
 import numpy as np
 import pandas as pd
@@ -63,8 +64,8 @@ def predict_one_choice(model, loader, device):
     return all_labels, all_preds
 
 
-def predict_policy_actions(dataset_name, fold, seed, policy_root, device):
-    model_path = Path(policy_root) / dataset_name / f"PPO_best_model_fold{fold}_seed{seed}"
+def predict_policy_actions(dataset_name, fold, seed, policy_root, device, version=None):
+    model_path = Path(policy_root) / namespace(version) / dataset_name / f"PPO_best_model_fold{fold}_seed{seed}"
     checkpoint_path = model_path if model_path.exists() else model_path.with_suffix(".zip")
     if not checkpoint_path.exists():
         raise FileNotFoundError(f"Missing PPO checkpoint: {model_path}(.zip)")
@@ -88,7 +89,7 @@ def predict_policy_actions(dataset_name, fold, seed, policy_root, device):
     ]
 
     policy = PPO.load(str(checkpoint_path), device=device)
-    feature_extractor = final_policy(dataset_name, fold)
+    feature_extractor = final_policy(dataset_name, fold, version=version)
     actions = []
     for sample in samples:
         observation = feature_extractor.extract_features(sample)
@@ -291,6 +292,7 @@ def collect_oracle_table(dataset_name, seed, args):
         seed,
         args.policy_root,
         device,
+        version=args.version,
     )
     if len(policy_actions) != len(base_labels):
         raise ValueError(
@@ -383,7 +385,7 @@ def save_outputs(
     selector_success_count,
     args,
 ):
-    output_dir = Path(args.output_root) / f"seed{seed}"
+    output_dir = Path(args.output_root) / namespace(args.version) / f"seed{seed}"
     output_dir.mkdir(parents=True, exist_ok=True)
 
     csv_path = output_dir / f"{dataset_name}_oracle_table.csv"
@@ -420,7 +422,7 @@ def save_outputs(
 
 
 def save_mean_outputs(dataset_name, seeds, accuracies, macro_f1s, selector_success_rates, args):
-    output_dir = Path(args.output_root)
+    output_dir = Path(args.output_root) / namespace(args.version)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     summary_path = output_dir / f"{dataset_name}_oracle_mean.txt"
@@ -473,6 +475,7 @@ def main():
     parser.add_argument("--f1-restarts", type=int, default=16, help="Random restarts for F1 ceiling search")
     parser.add_argument("--f1-seed", type=int, default=0, help="Random seed for F1 ceiling search")
 
+    add_version_argument(parser)
     args = parser.parse_args()
 
     for dataset_name in args.datasets:

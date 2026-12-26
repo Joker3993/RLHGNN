@@ -13,11 +13,15 @@ SEEDS = [133, 188, 456, 789, 1666]
 VERSIONS = ["v0", "v1", "v2", "v3", "v4"]
 
 
+def add_version_argument(parser):
+    parser.add_argument("--version", type=str.lower, choices=VERSIONS,
+                        help="Omit to use the original paths and baseline.")
+
+
 def experiment_args(parser=None):
     if parser is None:
         parser = argparse.ArgumentParser()
-    parser.add_argument("--version", type=str.lower, choices=VERSIONS,
-                        help="Omit to use the original paths and baseline.")
+    add_version_argument(parser)
     parser.add_argument("--datasets", nargs="+", choices=DATASETS, default=DATASETS)
     parser.add_argument("--seeds", nargs="+", type=int, default=SEEDS)
     return parser.parse_args()
