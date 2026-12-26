@@ -16,6 +16,13 @@ SEEDS = [133, 188, 456, 789, 1666]
 VERSIONS = ["v0", "v1", "v2", "v3", "v4", "v5"]
 
 
+def add_hgnn_arguments(parser, *, final_model):
+    """V5 直接用共享模型预测，因此与最终 HGNN 使用相同的网络默认值。"""
+    parser.add_argument("--hidden-dim", type=int, default=256, help="dim of hidden")
+    parser.add_argument("--dropout", type=float, default=0.1 if final_model else 0.2, help="dropout")
+    parser.add_argument("--num_layers", type=int, default=3 if final_model else 2, help="num_layers")
+
+
 def add_version_argument(parser):
     parser.add_argument("--version", type=str.lower, choices=VERSIONS,
                         help="Omit to use the original paths and baseline.")

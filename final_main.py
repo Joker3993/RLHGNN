@@ -1,4 +1,4 @@
-from rl_experiment import check_graph_signature, experiment_args, namespace
+from rl_experiment import add_hgnn_arguments, check_graph_signature, experiment_args, namespace
 
 import argparse
 import copy
@@ -352,17 +352,13 @@ if __name__ == '__main__':
 
             parser.add_argument("-d", "--dataset", type=str, default=eventlog, help="dataset to use")
 
-            parser.add_argument("--hidden-dim", type=int, default=256, help="dim of hidden")
+            add_hgnn_arguments(parser, final_model=True)
 
             parser.add_argument("--num-epochs", type=int, default=50, help="number of epoch")
 
             parser.add_argument("--lr", type=float, default=0.001, help="learning rate")
 
             parser.add_argument("--batch-size", type=int, default=64, help="batch size")
-
-            parser.add_argument("--dropout", type=float, default=0.1, help="dropout")
-
-            parser.add_argument("--num_layers", type=int, default=3, help="num_layers")
 
             parser.add_argument("--label-smoothing", type=float, default=0.1, help="label smoothing")
             parser.add_argument("--weight-decay", type=float, default=1e-4, help="weight decay")
