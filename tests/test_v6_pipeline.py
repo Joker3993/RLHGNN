@@ -22,7 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def stage(script, *options, version="v6"):
-    argv = [script, "--version", version, "--datasets", "p2p", "--seeds", "133", *options]
+    version_args = ["--version", version] if version else []
+    argv = [script, *version_args, "--datasets", "p2p", "--seeds", "133", *options]
     with patch.object(sys, "argv", argv):
         runpy.run_path(str(ROOT / f"{script}.py"), run_name="__main__")
 
@@ -84,8 +85,7 @@ class TestV6(unittest.TestCase):
         self.assertTrue(done)
         self.assertAlmostEqual(reward, 1.5)
 
-    @patch("torch.cuda.is_available", return_value=False)
-    def test_finetune_and_test_isolation(self, _cuda):
+    def prepare_log(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.chdir, Path.cwd())
@@ -102,6 +102,55 @@ class TestV6(unittest.TestCase):
             (base / f"p2p_kfoldcv_0_{split}.csv").write_text("\n".join(rows), encoding="utf8")
 
         stage("data_process")
+
+    @patch("torch.cuda.is_available", return_value=False)
+    def test_fixed_graph_from_scratch(self, _cuda):
+        from final_main import fit_hgnn
+        self.prepare_log()
+        raw = Path("raw_dir/p2p_0")
+        held_out = []
+        for action in range(4):
+            test = raw / f"Positive_graph_test_choice_{action}"
+            held_out.append((test.rename(test.with_suffix(".heldout")), test))
+
+        # 训练前记录四次初始化的参数。目录里没有预训练模型、PPO 和测试图。
+        initial = []
+
+        def capture(args, seed, model, *inputs):
+            initial.append({key: value.clone() for key, value in model.state_dict().items()})
+            return fit_hgnn(args, seed, model, *inputs)
+
+        with patch("final_main.fit_hgnn", side_effect=capture):
+            stage("ablation_main", "--num-workers", "0", "--num-epochs", "2",
+                  "--hidden-dim", "16", version=None)
+        self.assertEqual(len(initial), 4)
+        self.assertFalse(Path("Pretrain").exists())
+        root = Path("ablation_exp/scratch")
+        self.assertFalse((root / "result_ablation").exists())
+        for action in range(4):
+            run = root / f"p2p/action_{action}/seed133"
+            info = json.loads((run / "training.json").read_text())
+            self.assertEqual(info["fixed_action"], action)
+            self.assertEqual(info["training"]["lr"], 1e-4)
+            self.assertEqual((info["train_samples"], info["val_samples"]), (54, 6))
+            model = torch.load(run / "p2p_fold0_seed133_model.pkl", map_location="cpu", weights_only=False)
+            self.assertEqual((model.fixed_action, model.num_layers, model.dropout.p), (action, 3, 0.1))
+            self.assertFalse(hasattr(model, "policy_digest"))
+            for key, tensor in initial[0].items():
+                self.assertTrue(torch.equal(tensor, initial[action][key]), key)
+            self.assertTrue(any(not torch.equal(value, initial[action][key])
+                                for key, value in model.state_dict().items()))
+
+        for source, target in held_out:
+            source.rename(target)
+        stage("ablation_metrics", version=None)
+        for action in range(4):
+            result = root / f"result_ablation/p2p/action_{action}/p2p_action_{action}_summary.txt"
+            self.assertIn("accuracy_std=0.0000", result.read_text())
+
+    @patch("torch.cuda.is_available", return_value=False)
+    def test_finetune_and_test_isolation(self, _cuda):
+        self.prepare_log()
         raw = Path("raw_dir/p2p_0")
         test_labels = raw / "label_0_test.npy"
         held_out = test_labels.rename(raw / "heldout.npy")

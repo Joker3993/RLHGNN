@@ -163,6 +163,33 @@ def test(model, loss_func, val_loader, device, data_length):
     return average_loss, average_accuracy
 
 
+def add_training_arguments(parser, *, default_lr=1e-4):
+    """新一轮固定图消融与 V6–V9 共用训练默认值。"""
+    parser.add_argument("--num-epochs", type=int, default=50, help="number of epoch")
+
+    parser.add_argument("--lr", type=float, default=default_lr,
+                        help="learning rate")
+
+    parser.add_argument("--batch-size", type=int, default=64, help="batch size")
+
+    parser.add_argument("--label-smoothing", type=float, default=0.1, help="label smoothing")
+    parser.add_argument("--weight-decay", type=float, default=1e-4, help="weight decay")
+    parser.add_argument("--clip-grad-norm", type=float, default=2, help="gradient clipping norm")
+    parser.add_argument("--early-stop-patience", type=int, default=10, help="early stopping patience")
+    parser.add_argument("--num-workers", type=int, default=4, help="number of dataloader workers")
+    parser.add_argument("--gpu", type=int, default=0, help="gpu")
+
+
+def training_device(gpu):
+    device = get_device(gpu)
+
+    if device.type == 'cuda':
+        torch.set_float32_matmul_precision('high')
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+    return device
+
+
 def train_val(args, seed):
     print("start training...")
     print("Training with the following arguments:")
@@ -185,15 +212,11 @@ def train_val(args, seed):
     dataset_train = MyDataset(name=dataset_name, type="train")
     dataset_val = MyDataset(name=dataset_name, type="val")
     finetune = getattr(args, "version", None) in FINETUNE_VERSIONS
+    dataset_test = None
     if not finetune:
         dataset_test = MyDataset(name=dataset_name, type="test")
 
-    device = get_device(args.gpu)
-
-    if device.type == 'cuda':
-        torch.set_float32_matmul_precision('high')
-        torch.backends.cuda.matmul.allow_tf32 = True
-        torch.backends.cudnn.allow_tf32 = True
+    device = training_device(args.gpu)
 
     if finetune:
         # 恢复 PPO 计算奖励时使用的同一份共享模型，重新启用全部参数的梯度。
@@ -220,13 +243,25 @@ def train_val(args, seed):
         )
     print(f"hidden_dim: {model.hidden_dim}, dropout: {model.dropout.p}, num_layers: {model.num_layers}")
 
+    path = Path("final_train") / namespace(getattr(args, "version", None)) / args.dataset / f"seed{seed}"
+    fit_hgnn(args, seed, model, dataset_train, dataset_val, device, path, signature, dataset_test=dataset_test)
+
+
+def fit_hgnn(args, seed, model, dataset_train, dataset_val, device, path, signature, *, dataset_test=None):
+    """沿用同一训练器。V6–V9 与固定图仅用验证集选优，测试留给独立评估脚本。"""
+    fold = 0
+    separate_test = dataset_test is None
+    fixed_action = getattr(model, "fixed_action", None)
+    if separate_test:
+        stage_name = (f"固定图 {fixed_action} 从零训练" if fixed_action is not None
+                      else f"{args.version.upper()} 微调")
     num_workers = 0 if os.name == 'nt' else min(args.num_workers, os.cpu_count() or 1)
     loader_kwargs = dict(num_workers=num_workers, pin_memory=device.type == 'cuda')
     if num_workers > 0:
         loader_kwargs.update(prefetch_factor=3)
     train_loader = GraphDataLoader(dataset_train, batch_size=args.batch_size, shuffle=True, **loader_kwargs)
     val_loader = GraphDataLoader(dataset_val, batch_size=args.batch_size, **loader_kwargs)
-    if not finetune:
+    if not separate_test:
         test_loader = GraphDataLoader(dataset_test, batch_size=args.batch_size, **loader_kwargs)
 
     model.to(device)
@@ -260,9 +295,9 @@ def train_val(args, seed):
     best_state = None
     best_val_score = float('-inf')
     best_val_loss = float('inf')
-    if finetune:
+    if separate_test:
         _, initial_acc, initial_f1 = validate(model, loss_func, val_loader, device, len(dataset_val))
-        print(f"[{args.version.upper()} 微调前] Val Acc={initial_acc:.4f}, Macro-F1={initial_f1:.4f}", flush=True)
+        print(f"[{stage_name}前] Val Acc={initial_acc:.4f}, Macro-F1={initial_f1:.4f}", flush=True)
 
     for epoch in range(args.num_epochs):
         print(f"------第{epoch + 1}轮训练开始-----")
@@ -290,8 +325,8 @@ def train_val(args, seed):
             f' Val Score: {val_score:.3f},'
             f' LR: {current_lr:.6f}')
 
-        # 微调只在实际更新过的轮次中选优。准确率相同时优先选择验证损失更低的轮次。
-        if finetune:
+        # 仅在实际更新过的轮次中选优。准确率相同时优先选择验证损失更低的轮次。
+        if separate_test:
             improved = (val_score, -val_loss) > (best_val_score, -best_val_loss)
         else:
             improved = round(val_score, 4) >= round(best_val_score, 4)
@@ -309,12 +344,8 @@ def train_val(args, seed):
 
         scheduler.step()
 
-    path = "final_train/" + namespace(getattr(args, "version", None)) + args.dataset + f"/seed{seed}"
-
-    if not os.path.exists(path):
-        os.makedirs(path, exist_ok=True)
-
-    model_path = path + '/' + str(args.dataset) + f'_fold{fold}_seed{seed}' + '_model.pkl'
+    path.mkdir(parents=True, exist_ok=True)
+    model_path = path / f"{args.dataset}_fold{fold}_seed{seed}_model.pkl"
 
     # 加载最优权重后以完整模型形式保存（保持与下游 torch.load 兼容）
     model.load_state_dict(best_state)
@@ -330,14 +361,23 @@ def train_val(args, seed):
         f'Validation F1: {val_f1:.3f}, Validation Score: {val_accuracy:.3f}')
 
     print('-' * 89)
-    if finetune:
+    if separate_test:
         summary = {"dataset": args.dataset, "seed": seed, "train_samples": len(dataset_train),
                    "val_samples": len(dataset_val), "best_epoch": best_epoch,
                    "before": {"accuracy": initial_acc, "macro_f1": float(initial_f1)},
                    "after": {"accuracy": val_accuracy, "macro_f1": float(val_f1)}}
-        (Path(path) / "finetune.json").write_text(json.dumps(summary, indent=2), encoding="utf8")
-        print(f"[{args.version.upper()} 微调后] Val Acc={val_accuracy:.4f}, Macro-F1={val_f1:.4f}, "
-              f"准确率变化={val_accuracy - initial_acc:+.4f}，测试留给 metrics_final.py")
+        summary["training"] = {key: getattr(args, key) for key in (
+            "lr", "batch_size", "num_epochs", "label_smoothing", "weight_decay",
+            "clip_grad_norm", "early_stop_patience")}
+        summary["network"] = {"hidden_dim": model.hidden_dim, "num_layers": model.num_layers,
+                              "dropout": model.dropout.p}
+        if fixed_action is not None:
+            summary.update(fixed_action=fixed_action, initialization="scratch")
+        summary_file = "finetune.json" if fixed_action is None else "training.json"
+        (path / summary_file).write_text(json.dumps(summary, indent=2), encoding="utf8")
+        evaluation = "metrics_final.py" if fixed_action is None else "ablation_metrics.py"
+        print(f"[{stage_name}后] Val Acc={val_accuracy:.4f}, Macro-F1={val_f1:.4f}, "
+              f"准确率变化={val_accuracy - initial_acc:+.4f}，测试留给 {evaluation}")
         return
     test_loss, test_accuracy = test(check_model, loss_func, test_loader, device, len(dataset_test))
     print(f'Best_Epoch [{best_epoch:d}/{args.num_epochs}].In best model: Test Loss: {test_loss:.3f}')
@@ -394,23 +434,11 @@ if __name__ == '__main__':
 
             parser.add_argument("-d", "--dataset", type=str, default=eventlog, help="dataset to use")
 
-            if ARGS.version not in FINETUNE_VERSIONS:
+            if ARGS.version in FINETUNE_VERSIONS:
+                add_training_arguments(parser)
+            else:
                 add_hgnn_arguments(parser, final_model=True)
-
-            parser.add_argument("--num-epochs", type=int, default=50, help="number of epoch")
-
-            parser.add_argument("--lr", type=float, default=1e-4 if ARGS.version in FINETUNE_VERSIONS else 1e-3,
-                                help="learning rate")
-
-            parser.add_argument("--batch-size", type=int, default=64, help="batch size")
-
-            parser.add_argument("--label-smoothing", type=float, default=0.1, help="label smoothing")
-            parser.add_argument("--weight-decay", type=float, default=1e-4, help="weight decay")
-            parser.add_argument("--clip-grad-norm", type=float, default=2, help="gradient clipping norm")
-            parser.add_argument("--early-stop-patience", type=int, default=10, help="early stopping patience")
-            parser.add_argument("--num-workers", type=int, default=4, help="number of dataloader workers")
-            parser.add_argument("--gpu", type=int, default=0, help="gpu")
-
+                add_training_arguments(parser, default_lr=1e-3)
             args = parser.parse_args(training_options)
             if args.num_epochs < 1 or args.lr <= 0:
                 parser.error("num-epochs and lr must be positive")

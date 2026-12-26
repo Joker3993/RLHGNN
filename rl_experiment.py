@@ -14,6 +14,11 @@ DATASETS = [
     "bpi13_closed_problems", "bpi13_problems", "OTC", "bpi13_incidents",
     "bpi12w_complete", "p2p", "bpi12_all_complete", "BPI2020_Prepaid",
 ]
+# 新数据集可显式选择，保留主流水线原有的默认运行范围。
+ADDITIONAL_DATASETS = ["Sepsis_Cases", "BPI2020_Travel_Permit", "BPI2020_International_Declarations"]
+AVAILABLE_DATASETS = DATASETS + ADDITIONAL_DATASETS
+ABLATION_ROOT = Path("ablation_exp") / "scratch"
+ABLATION_DATASETS = ["bpi13_closed_problems", "bpi13_problems", "p2p", *ADDITIONAL_DATASETS]
 SEEDS = [133, 188, 456, 789, 1666]
 HISTORY_VERSIONS = ("v8", "v9")
 TUNED_VERSIONS = ("v7", *HISTORY_VERSIONS)
@@ -39,11 +44,19 @@ def experiment_args(parser=None, allow_training_options=False):
         parser = argparse.ArgumentParser()
     parser.allow_abbrev = False
     add_version_argument(parser)
-    parser.add_argument("--datasets", nargs="+", choices=DATASETS, default=DATASETS)
+    parser.add_argument("--datasets", nargs="+", choices=AVAILABLE_DATASETS, default=DATASETS)
     parser.add_argument("--seeds", nargs="+", type=int, default=SEEDS)
     if allow_training_options:
         return parser.parse_known_args()
     return parser.parse_args()
+
+
+def ablation_parser():
+    parser = argparse.ArgumentParser(description="固定图 HGNN 从零训练对照", allow_abbrev=False)
+    parser.add_argument("--datasets", nargs="+", choices=AVAILABLE_DATASETS, default=ABLATION_DATASETS)
+    parser.add_argument("--seeds", nargs="+", type=int, default=[133, 188, 456])
+    parser.add_argument("--actions", nargs="+", type=int, choices=range(4), default=list(range(4)))
+    return parser
 
 
 def namespace(version):

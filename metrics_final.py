@@ -16,6 +16,9 @@ from tqdm import tqdm
 from MyDataset_final import MyDataset
 
 
+EVAL_BATCH_SIZE = 1024
+
+
 def get_device(gpu):
     if torch.cuda.is_available() and gpu < torch.cuda.device_count():
         return torch.device(f'cuda:{gpu}')
@@ -55,8 +58,13 @@ def Final_test(args, seed):
         final_policy(args.dataset, fold, output_suffix=f"seed{seed}", version=args.version).main(
             expected_policy_digest=model.policy_digest)
     dataset_test = MyDataset(name=graph_name, type="test")
+    return evaluate_hgnn(model, dataset_test, device, args.batch_size, result_file)
+
+
+def evaluate_hgnn(model, dataset_test, device, batch_size, result_file):
+    """固定图与动态选图使用相同的测试批次、指标和结果格式。"""
     test_loader = GraphDataLoader(
-        dataset_test, batch_size=args.batch_size, shuffle=False,
+        dataset_test, batch_size=batch_size, shuffle=False,
         num_workers=0, pin_memory=device.type == 'cuda',
     )
     model.to(device)
@@ -155,7 +163,7 @@ if __name__ == '__main__':
 
             parser.add_argument("-d", "--dataset", type=str, default=eventlog, help="dataset to use")
 
-            parser.add_argument("--batch_size", type=int, default=1024, help="batch_size")
+            parser.add_argument("--batch_size", type=int, default=EVAL_BATCH_SIZE, help="batch_size")
 
             parser.add_argument("--gpu", type=int, default=0, help="gpu")
 
