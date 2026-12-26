@@ -1,3 +1,5 @@
+from rl_experiment import experiment_args, namespace
+
 import argparse
 import os
 import pickle
@@ -48,18 +50,19 @@ def Final_test(args, seed):
 
     fold = 0
 
-    result_path = f"result_final_train/{args.dataset}/seed{seed}"
+    prefix = namespace(getattr(args, "version", None))
+    result_path = f"result_final_train/{prefix}{args.dataset}/seed{seed}"
 
     if not os.path.exists(result_path):
         os.makedirs(result_path)
 
     outfile2 = open(result_path + "/" + args.dataset + f"_seed{seed}.txt", 'a')
 
-    path = f"final_train/{args.dataset}/seed{seed}"
+    path = f"final_train/{prefix}{args.dataset}/seed{seed}"
     if not os.path.exists(path):
         os.makedirs(path, exist_ok=True)
 
-    dataset_test = MyDataset(name=args.dataset + "_" + str(fold) + f"_seed{seed}", type="test")
+    dataset_test = MyDataset(name=prefix + args.dataset + "_" + str(fold) + f"_seed{seed}", type="test")
 
     device = get_device(args.gpu)
 
@@ -130,8 +133,8 @@ def Final_test(args, seed):
 def method_name(start_time, end_time, fold, seed):
     total_training_time_seconds = end_time - start_time
 
-    time_file_path = f'pred_time/{eventlog}/predict_time_{fold}_seed{seed}.txt'
-    os.makedirs(f'pred_time/{eventlog}', exist_ok=True)
+    time_file_path = f'pred_time/{namespace(ARGS.version)}{eventlog}/predict_time_{fold}_seed{seed}.txt'
+    os.makedirs(f'pred_time/{namespace(ARGS.version)}{eventlog}', exist_ok=True)
 
     with open(time_file_path, 'w') as time_file:
         time_file.write(f"predict_time: {total_training_time_seconds:.3f} s\n")
@@ -150,17 +153,9 @@ def set_seed(seed):
     torch.backends.cudnn.benchmark = False
 
 if __name__ == '__main__':
-    seed_list = [133, 188, 456, 789, 1666]
-    list_eventlog = [
-        'bpi13_closed_problems',
-        'bpi13_problems',
-        'OTC',
-        'bpi13_incidents',
-        'bpi12w_complete',
-        'p2p',
-        'bpi12_all_complete',
-        'BPI2020_Prepaid',
-    ]
+    ARGS = experiment_args()
+    seed_list = ARGS.seeds
+    list_eventlog = ARGS.datasets
 
     fold=0
     for eventlog in tqdm(list_eventlog):
@@ -180,6 +175,7 @@ if __name__ == '__main__':
             parser.add_argument("--gpu", type=int, default=0, help="gpu")
 
             args = parser.parse_args([])
+            args.version = ARGS.version
 
             metrics = Final_test(args, seed)
             accuracies.append(metrics["accuracy"])
@@ -188,7 +184,7 @@ if __name__ == '__main__':
             end_total = time.perf_counter()
             method_name(start_total, end_total, fold, seed)
 
-        summary_dir = os.path.join("result_final_train", eventlog)
+        summary_dir = os.path.join("result_final_train", namespace(ARGS.version), eventlog)
         os.makedirs(summary_dir, exist_ok=True)
         summary_path = os.path.join(summary_dir, f"{eventlog}_summary.txt")
 
@@ -198,9 +194,9 @@ if __name__ == '__main__':
                 summary_file.write(f"seed={seed} accuracy={acc:.4f} macro_f1={f1:.4f}\n")
 
             acc_mean = float(np.mean(accuracies))
-            acc_std = float(np.std(accuracies, ddof=1))
+            acc_std = float(np.std(accuracies, ddof=int(len(seed_list) > 1)))
             f1_mean = float(np.mean(macro_f1s))
-            f1_std = float(np.std(macro_f1s, ddof=1))
+            f1_std = float(np.std(macro_f1s, ddof=int(len(seed_list) > 1)))
 
             summary_file.write(f"accuracy_mean={acc_mean:.4f}\n")
             summary_file.write(f"accuracy_std={acc_std:.4f}\n")

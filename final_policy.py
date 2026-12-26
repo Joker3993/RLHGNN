@@ -1,3 +1,4 @@
+from rl_experiment import namespace
 import os
 import pickle
 import numpy as np
@@ -10,7 +11,8 @@ from utils import calculate_entropy, calculate_longest_consecutive_subsequence
 
 
 class final_policy:
-    def __init__(self, dataset, fold, model_path=None, output_suffix=None):
+    def __init__(self, dataset, fold, model_path=None, output_suffix=None, version=None):
+        self.version = version
         self.eventlog = dataset
         self.fold = fold
         self.model_path = model_path
@@ -153,7 +155,7 @@ class final_policy:
         print_action_distribution("Validation", val_actions)
         print_action_distribution("Test", test_actions)
 
-        graph_root = f"./graph_data/{eventlog}_{fold}"
+        graph_root = f"./graph_data/{namespace(self.version)}{eventlog}_{fold}"
         if self.output_suffix is not None:
             graph_root = f"{graph_root}_{self.output_suffix}"
 

@@ -1,6 +1,9 @@
+from rl_experiment import experiment_args, namespace, routing_metrics
+
 import argparse
 import contextlib
 import math
+import json
 import os
 import pickle
 import random
@@ -243,7 +246,8 @@ class PrefixGraphEnv(gym.Env):
         return next_state, reward, terminated, truncated, info
 
 
-def evaluate(model, data, table=None):
+def evaluate(model, data, table=None, diagnostics=None):
+    chosen = []
     total_loss = 0.0
     total_correct = 0
     action_counts = [0] * 4
@@ -255,6 +259,8 @@ def evaluate(model, data, table=None):
             action, _ = model.predict(obs, deterministic=True)
             action = int(action)
             action_counts[action] += 1
+            if diagnostics is not None:
+                chosen.append(action)
 
             # 与 calculate_reward 同一条路径：有表查表，没表走原始 GNN 前向
             loss, correct, pred = calculate_reward(sample['activity'], action, sample, table)
@@ -266,6 +272,15 @@ def evaluate(model, data, table=None):
         accuracy = total_correct / len(data)
         action_dist = [count / len(data) for count in action_counts]
 
+    if diagnostics is not None:
+        if table is not None:
+            correct = table.correct[[sample["_tid"] for sample in data]]
+        else:
+            correct = [
+                [calculate_reward(d["activity"], a, d)[1] for a in range(4)]
+                for d in data
+            ]
+        diagnostics.update(routing_metrics(correct, chosen))
     return avg_loss, accuracy, action_dist
 
 
@@ -274,8 +289,8 @@ def method_name(start_time, end_time, fold):
 
     total_training_time_hours = total_training_time_seconds / 3600
 
-    time_file_path = f'train_time/{eventlog}/second_training_time_{fold}.txt'
-    os.makedirs(f'train_time/{eventlog}', exist_ok=True)
+    time_file_path = f'train_time/{namespace(ARGS.version)}{eventlog}/second_training_time_{fold}.txt'
+    os.makedirs(f'train_time/{namespace(ARGS.version)}{eventlog}', exist_ok=True)
 
     with open(time_file_path, 'w') as time_file:
         time_file.write(f"training time: {total_training_time_hours:.3f} hours\n")
@@ -423,19 +438,10 @@ if __name__ == '__main__':
     parser.add_argument("--cache-dir", default="reward_cache",
                         help="reward 表的磁盘缓存目录")
     parser.add_argument("--no-cache", action="store_true", help="不读写磁盘缓存")
-    ARGS, _ = parser.parse_known_args()
+    ARGS = experiment_args(parser)
 
-    seed_list = [133, 188, 456, 789, 1666]
-    list_eventlog = [
-        'bpi13_closed_problems',
-        'bpi13_problems',
-        'OTC',
-        'bpi13_incidents',
-        'bpi12w_complete',
-        'p2p',
-        'bpi12_all_complete',
-        'BPI2020_Prepaid',
-    ]
+    seed_list = ARGS.seeds
+    list_eventlog = ARGS.datasets
     beta_value = 2
     print(f"beta:{beta_value}")
 
@@ -621,7 +627,7 @@ if __name__ == '__main__':
                 policy_kwargs=policy_kwargs,
             )
 
-            best_val_accuracy = 0
+            best_val_accuracy = -1.0
             patience = 5
             no_improve_epochs = 0
             best_epoch = 0
@@ -639,7 +645,7 @@ if __name__ == '__main__':
                 initial_steps = 50000
                 final_steps = 30000
 
-            model_dir = f"./RL_model/{eventlog}"
+            model_dir = f"./RL_model/{namespace(ARGS.version)}{eventlog}"
             os.makedirs(model_dir, exist_ok=True)
             model_path = f"{model_dir}/PPO_best_model_fold{fold}_seed{seed}"
             log_path = f"{model_dir}/log_seed{seed}.txt"
@@ -688,7 +694,14 @@ if __name__ == '__main__':
 
             print("-----------------开始测试模型------------------")
 
-            test_loss, test_acc, test_actions = evaluate(model_test, test_data, tables.get("test"))
+            report = {"version": ARGS.version or "v0", "dataset": eventlog,
+                      "seed": seed, "best_epoch": best_epoch + 1, "val": {}, "test": {}}
+            evaluate(model_test, val_data, tables.get("val"), report["val"])
+            test_loss, test_acc, test_actions = evaluate(
+                model_test, test_data, tables.get("test"), report["test"])
+            with open(f"{model_dir}/routing_seed{seed}.json", "w", encoding="utf8") as out:
+                json.dump(report, out, indent=2)
+            print("Validation routing gain:", report["val"]["routing_gain"])
 
             with open(log_path, 'a') as log_file:
                 with contextlib.redirect_stdout(log_file):
@@ -729,7 +742,8 @@ if __name__ == '__main__':
 
             print("-" * 50)
             print("预测最终的图数据集: \n")
-            final_policy(dataset=eventlog, fold=fold, model_path=model_path, output_suffix=f"seed{seed}").main()
+            final_policy(dataset=eventlog, fold=fold, model_path=model_path, output_suffix=f"seed{seed}",
+                         version=ARGS.version).main()
             print("图数据集预测完成！！！")
 
             end_total = time.perf_counter()

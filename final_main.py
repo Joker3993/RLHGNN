@@ -1,3 +1,5 @@
+from rl_experiment import experiment_args, namespace
+
 import argparse
 import copy
 import os
@@ -171,7 +173,7 @@ def train_val(args, seed):
     print(f"gpu: {args.gpu}")
 
     fold = 0
-    dataset_name = args.dataset + "_" + str(fold) + f"_seed{seed}"
+    dataset_name = namespace(getattr(args, "version", None)) + args.dataset + "_" + str(fold) + f"_seed{seed}"
 
     print(
         f"--------------------------------------第{fold}折开始 -------------------------------------------")
@@ -273,7 +275,7 @@ def train_val(args, seed):
 
         scheduler.step()
 
-    path = "final_train/" + args.dataset + f"/seed{seed}"
+    path = "final_train/" + namespace(getattr(args, "version", None)) + args.dataset + f"/seed{seed}"
 
     if not os.path.exists(path):
         os.makedirs(path, exist_ok=True)
@@ -307,8 +309,8 @@ def method_name(start_time, end_time, fold, seed):
 
     total_training_time_hours = total_training_time_seconds / 3600
 
-    time_file_path = f'train_time/{eventlog}/third_training_time_{fold}_seed{seed}.txt'
-    os.makedirs(f'train_time/{eventlog}', exist_ok=True)
+    time_file_path = f'train_time/{namespace(ARGS.version)}{eventlog}/third_training_time_{fold}_seed{seed}.txt'
+    os.makedirs(f'train_time/{namespace(ARGS.version)}{eventlog}', exist_ok=True)
 
     with open(time_file_path, 'w') as time_file:
         time_file.write(f"training time: {total_training_time_hours:.3f} hours\n")
@@ -330,19 +332,9 @@ def set_seed(seed):
 if __name__ == '__main__':
 
 
-    seed_list = [133, 188, 456, 789, 1666]
-    # seed_list = [789, 1666]
-
-    list_eventlog = [
-        'bpi13_closed_problems',
-        'bpi13_problems',
-        'OTC',
-        'bpi13_incidents',
-        'bpi12w_complete',
-        'p2p',
-        'bpi12_all_complete',
-        'BPI2020_Prepaid',
-    ]
+    ARGS = experiment_args()
+    seed_list = ARGS.seeds
+    list_eventlog = ARGS.datasets
 
     for eventlog in list_eventlog:
         for seed in seed_list:
@@ -375,6 +367,7 @@ if __name__ == '__main__':
             parser.add_argument("--gpu", type=int, default=0, help="gpu")
 
             args = parser.parse_args([])
+            args.version = ARGS.version
 
             train_val(args, seed)
 
