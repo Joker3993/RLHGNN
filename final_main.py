@@ -1,5 +1,5 @@
 from rl_experiment import (
-    add_hgnn_arguments, check_graph_signature, experiment_args, file_digest, namespace, pretrain_path,
+    FINETUNE_VERSIONS, add_hgnn_arguments, check_graph_signature, experiment_args, file_digest, namespace, pretrain_path,
 )
 from utils import progress
 from pathlib import Path
@@ -183,7 +183,7 @@ def train_val(args, seed):
     signature = check_graph_signature(args.dataset, dataset_name)
     dataset_train = MyDataset(name=dataset_name, type="train")
     dataset_val = MyDataset(name=dataset_name, type="val")
-    finetune = getattr(args, "version", None) == "v6"
+    finetune = getattr(args, "version", None) in FINETUNE_VERSIONS
     if not finetune:
         dataset_test = MyDataset(name=dataset_name, type="test")
 
@@ -196,8 +196,11 @@ def train_val(args, seed):
 
     if finetune:
         # 恢复 PPO 计算奖励时使用的同一份共享模型，重新启用全部参数的梯度。
-        checkpoint = pretrain_path(args.dataset, seed, "shared", fold, args.version)
         metadata = json.loads((Path("graph_data") / dataset_name / "routing.json").read_text(encoding="utf8"))
+        source_version = metadata.get("pretrain_version", args.version)
+        if source_version != args.version and (args.version, source_version) != ("v7", "v6"):
+            raise ValueError("选图记录中的预训练版本不匹配。")
+        checkpoint = pretrain_path(args.dataset, seed, "shared", fold, source_version)
         if file_digest(checkpoint) != metadata["pretrain_digest"]:
             raise ValueError("预训练权重已变化，请用当前权重重新运行 env_train.py。")
         model = torch.load(checkpoint, map_location=device, weights_only=False)
@@ -205,7 +208,7 @@ def train_val(args, seed):
             raise ValueError("共享 HGNN 与微调数据不匹配。")
         model.requires_grad_(True)
         model.policy_digest = metadata["policy_digest"]
-        print(f"[V6 微调] 继承 {checkpoint} | A+B={len(dataset_train)} | C={len(dataset_val)}", flush=True)
+        print(f"[{args.version.upper()} 微调] 继承 {checkpoint} | A+B={len(dataset_train)} | C={len(dataset_val)}", flush=True)
     else:
         model = HeteroSAGE(
             hidden_dim=args.hidden_dim,
@@ -258,7 +261,7 @@ def train_val(args, seed):
     best_val_loss = float('inf')
     if finetune:
         _, initial_acc, initial_f1 = validate(model, loss_func, val_loader, device, len(dataset_val))
-        print(f"[V6 微调前] Val Acc={initial_acc:.4f}, Macro-F1={initial_f1:.4f}", flush=True)
+        print(f"[{args.version.upper()} 微调前] Val Acc={initial_acc:.4f}, Macro-F1={initial_f1:.4f}", flush=True)
 
     for epoch in range(args.num_epochs):
         print(f"------第{epoch + 1}轮训练开始-----")
@@ -286,7 +289,7 @@ def train_val(args, seed):
             f' Val Score: {val_score:.3f},'
             f' LR: {current_lr:.6f}')
 
-        # V6 只在实际更新过的轮次中选优。准确率相同时优先选择验证损失更低的轮次。
+        # 微调只在实际更新过的轮次中选优。准确率相同时优先选择验证损失更低的轮次。
         if finetune:
             improved = (val_score, -val_loss) > (best_val_score, -best_val_loss)
         else:
@@ -332,7 +335,7 @@ def train_val(args, seed):
                    "before": {"accuracy": initial_acc, "macro_f1": float(initial_f1)},
                    "after": {"accuracy": val_accuracy, "macro_f1": float(val_f1)}}
         (Path(path) / "finetune.json").write_text(json.dumps(summary, indent=2), encoding="utf8")
-        print(f"[V6 微调后] Val Acc={val_accuracy:.4f}, Macro-F1={val_f1:.4f}, "
+        print(f"[{args.version.upper()} 微调后] Val Acc={val_accuracy:.4f}, Macro-F1={val_f1:.4f}, "
               f"准确率变化={val_accuracy - initial_acc:+.4f}，测试留给 metrics_final.py")
         return
     test_loss, test_accuracy = test(check_model, loss_func, test_loader, device, len(dataset_test))
@@ -390,12 +393,12 @@ if __name__ == '__main__':
 
             parser.add_argument("-d", "--dataset", type=str, default=eventlog, help="dataset to use")
 
-            if ARGS.version != "v6":
+            if ARGS.version not in FINETUNE_VERSIONS:
                 add_hgnn_arguments(parser, final_model=True)
 
             parser.add_argument("--num-epochs", type=int, default=50, help="number of epoch")
 
-            parser.add_argument("--lr", type=float, default=1e-4 if ARGS.version == "v6" else 1e-3,
+            parser.add_argument("--lr", type=float, default=1e-4 if ARGS.version in FINETUNE_VERSIONS else 1e-3,
                                 help="learning rate")
 
             parser.add_argument("--batch-size", type=int, default=64, help="batch size")

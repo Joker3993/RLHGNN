@@ -8,7 +8,7 @@ import dgl
 import torch
 from tqdm import tqdm
 from build_graph import build_graph
-from rl_experiment import data_signature, extract_features, file_digest, namespace
+from rl_experiment import FINETUNE_VERSIONS, data_signature, extract_features, file_digest, namespace
 
 
 class final_policy:
@@ -64,7 +64,7 @@ class final_policy:
             self.features_name = pickle.load(file)
 
         testing = expected_policy_digest is not None
-        if self.version == "v6":
+        if self.version in FINETUNE_VERSIONS:
             splits = ["test"] if testing else ["train", "val"]
         else:
             splits = ["test"] if self.version == "v5" else ["train", "val", "test"]
@@ -80,7 +80,7 @@ class final_policy:
                 )
             else:
                 self.model_path = f"./RL_model/{eventlog}/PPO_best_model_{fold}"
-        if self.version == "v6":
+        if self.version in FINETUNE_VERSIONS:
             policy_file = Path(self.model_path).with_suffix(".zip")
             policy_digest = file_digest(policy_file)
             if testing and policy_digest != expected_policy_digest:
@@ -112,7 +112,8 @@ class final_policy:
             dgl.save_graphs(str(root / f"{split}_graphs"), graphs, {"label": torch.tensor(labels)})
             del graphs, samples
         if not testing:
-            if self.version == "v6":
+            if self.version in FINETUNE_VERSIONS:
                 metadata = {"pretrain_digest": rl_model.pretrain_digest, "policy_digest": policy_digest}
+                metadata["pretrain_version"] = getattr(rl_model, "pretrain_version", self.version)
                 (root / "routing.json").write_text(json.dumps(metadata), encoding="utf8")
             marker.write_text(signature, encoding="utf8")

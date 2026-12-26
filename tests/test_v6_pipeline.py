@@ -1,4 +1,4 @@
-"""在临时目录用小型事件日志验证 V6。运行 python -m unittest discover -s tests。"""
+"""在临时目录用小型事件日志验证 V6 和 V7。运行 python -m unittest discover -s tests。"""
 import json
 import os
 from pathlib import Path
@@ -13,19 +13,29 @@ import torch
 
 from env_train import PrefixGraphEnv
 from reward_table import RewardTable
-from rl_experiment import file_digest, pretrain_path
+from rl_experiment import CosineSchedule, extract_features, file_digest, pretrain_path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def stage(script, *options):
-    argv = [script, "--version", "v6", "--datasets", "p2p", "--seeds", "133", *options]
+def stage(script, *options, version="v6"):
+    argv = [script, "--version", version, "--datasets", "p2p", "--seeds", "133", *options]
     with patch.object(sys, "argv", argv):
         runpy.run_path(str(ROOT / f"{script}.py"), run_name="__main__")
 
 
 class TestV6(unittest.TestCase):
+    def test_ppo_observations_and_schedule(self):
+        sample = {"activity": [0, 2, 6], "duration": [0, 1, 2], "resource": [0, 7, 8]}
+        other = dict(sample, resource=[0, 1, 3])
+        self.assertEqual(extract_features(sample, "v6"), extract_features(other, "v7"))
+        self.assertAlmostEqual(CosineSchedule(100, 100)(1), 0.001)
+        schedule = CosineSchedule(100, 100, 0.0003)
+        self.assertAlmostEqual(schedule(1), 0.0003)
+        self.assertAlmostEqual(schedule(0.5), 0.00015)
+        self.assertAlmostEqual(schedule(0), 0)
+
     def test_prefix_reward(self):
         losses = np.array([[1., 2., 3., 4.]], dtype=np.float32)
         table = RewardTable(losses, losses == 1, np.zeros_like(losses, dtype=int))
@@ -81,7 +91,23 @@ class TestV6(unittest.TestCase):
         self.assertEqual(after.policy_digest, file_digest(policy))
         self.assertTrue(any(not torch.equal(a, b) for a, b in zip(before.parameters(), after.parameters())))
 
+        # 同一预训练权重只改变 PPO 配置，V6 权重和测试集都不能被覆盖。
+        stage("env_train", "--reuse-v6-pre", "--iterations", "2", "--steps", "1024", version="v7")
+        v7 = json.loads(Path("RL_model/v7/p2p/routing_seed133.json").read_text())
+        self.assertEqual(v7["ppo_config"], {"net_arch": [64, 64], "initial_lr": 0.0003,
+                                            "batch_size": 64, "n_epochs": 5, "ent_coef": 0.005})
+        self.assertNotIn("test", v7)
+        route = json.loads(Path("graph_data/v7/p2p_0_seed133/routing.json").read_text())
+        self.assertEqual(route["pretrain_version"], "v6")
+        self.assertEqual(route["pretrain_digest"], initial_digest)
+        stage("final_main", *train_options, version="v7")
+        self.assertFalse(Path("graph_data/v7/p2p_0_seed133/test_graphs").exists())
+        self.assertEqual(file_digest(checkpoint), initial_digest)
+        self.assertEqual(file_digest(policy), metadata["policy_digest"])
+
         held_out.rename(test_labels)
+        stage("metrics_final", version="v7")
+        self.assertTrue(Path("result_final_train/v7/p2p/p2p_summary.txt").is_file())
         stage("metrics_final")
         self.assertTrue((graphs / "test_graphs").is_file())
         self.assertTrue(Path("result_final_train/v6/p2p/p2p_summary.txt").is_file())

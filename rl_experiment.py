@@ -13,8 +13,9 @@ DATASETS = [
     "bpi12w_complete", "p2p", "bpi12_all_complete", "BPI2020_Prepaid",
 ]
 SEEDS = [133, 188, 456, 789, 1666]
-VERSIONS = ["v0", "v1", "v2", "v3", "v4", "v5", "v6"]
-SHARED_VERSIONS = ("v5", "v6")
+FINETUNE_VERSIONS = ("v6", "v7")
+SHARED_VERSIONS = ("v5", *FINETUNE_VERSIONS)
+VERSIONS = ["v0", "v1", "v2", "v3", "v4", *SHARED_VERSIONS]
 
 
 def add_hgnn_arguments(parser, *, final_model):
@@ -150,7 +151,7 @@ def file_digest(path):
 
 
 def pretrain_path(dataset, seed, choice, fold=0, version=None):
-    root = Path("Pretrain/v6" if version == "v6" else "Pretrain")
+    root = Path("Pretrain") / version if version in FINETUNE_VERSIONS else Path("Pretrain")
     return (root / f"action_{choice}_{seed}" / dataset /
             f"{dataset}_fold{fold}_model.pkl")
 
@@ -158,11 +159,14 @@ def pretrain_path(dataset, seed, choice, fold=0, version=None):
 class CosineSchedule:
     """SB3 每次 learn 重新计算剩余比例，换算回全局步数后再衰减。"""
 
-    def __init__(self, budget, end_step):
+    initial_lr = 1e-3  # 兼容旧 PPO 权重中未保存此属性的调度器
+
+    def __init__(self, budget, end_step, initial_lr=1e-3):
+        self.initial_lr = initial_lr
         self.budget = budget
         self.end_step = end_step
 
     def __call__(self, remaining):
         elapsed = (1 - remaining) * self.end_step
         progress = min(1.0, max(0.0, elapsed / self.budget))
-        return 0.0005 * (1 + math.cos(math.pi * progress))
+        return self.initial_lr * 0.5 * (1 + math.cos(math.pi * progress))

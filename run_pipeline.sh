@@ -23,6 +23,7 @@ NC='\033[0m' # No Color
 PYTHON="python"
 CONDA_ENV=""
 VERSION_ARGS=()
+PPO_ARGS=()
 SELECTION=()
 LOG_DIR=logs
 SKIP_DATA=false
@@ -56,8 +57,8 @@ while [[ $# -gt 0 ]]; do
             done
             ;;
         --version)
-            if [[ ! "${2:-}" =~ ^v[0-6]$ ]]; then
-                echo "Expected --version v0|v1|v2|v3|v4|v5|v6" >&2
+            if [[ ! "${2:-}" =~ ^v[0-7]$ ]]; then
+                echo "Expected --version v0|v1|v2|v3|v4|v5|v6|v7" >&2
                 exit 2
             fi
             VERSION_ARGS=(--version "$2")
@@ -66,6 +67,11 @@ while [[ $# -gt 0 ]]; do
             ;;
         --skip-data)
             SKIP_DATA=true
+            shift
+            ;;
+        --reuse-v6-pre)
+            PPO_ARGS=(--reuse-v6-pre)
+            SKIP_PRE=true
             shift
             ;;
         --skip-pre)
@@ -89,10 +95,11 @@ while [[ $# -gt 0 ]]; do
             echo "选项:"
             echo "  -p, --python PATH     指定 Python 解释器路径 (默认: python)"
             echo "  -e, --conda-env NAME  激活指定 conda 环境"
-            echo "  --version v0..v6     PPO 实验版本（V6 用 PPO 选图微调共享 HGNN）"
+            echo "  --version v0..v7     PPO 实验版本（V7 调整 PPO 超参数）"
             echo "  --datasets NAME ...  指定数据集"
             echo "  --seeds N ...        指定随机种子"
             echo "  --skip-data           跳过 data_process.py"
+            echo "  --reuse-v6-pre        V7 复用 V6 共享权重并跳过预训练"
             echo "  --skip-pre            跳过 pre_main.py"
             echo "  --skip-env            跳过 env_train.py"
             echo "  --skip-final          跳过 final_main.py"
@@ -107,6 +114,11 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [[ ${#PPO_ARGS[@]} -gt 0 && "${VERSION_ARGS[1]:-}" != "v7" ]]; then
+    echo "--reuse-v6-pre 只用于 --version v7" >&2
+    exit 2
+fi
 
 # ---- 检查 Python ----
 if ! command -v "$PYTHON" &> /dev/null; then
@@ -224,7 +236,7 @@ fi
 # ============================================================
 if [[ "$SKIP_ENV" == false ]]; then
     start_stage "3/5: env_train.py (训练 PPO 决策模型)"
-    if $PYTHON env_train.py "${VERSION_ARGS[@]}" "${SELECTION[@]}" 2>&1 | tee "$LOG_DIR/env_train.log"; then
+    if $PYTHON env_train.py "${VERSION_ARGS[@]}" "${PPO_ARGS[@]}" "${SELECTION[@]}" 2>&1 | tee "$LOG_DIR/env_train.log"; then
         end_stage 0
     else
         end_stage $?
@@ -240,7 +252,7 @@ fi
 # 步骤 4: final_main.py — 训练最终预测模型
 # ============================================================
 if [[ "$SKIP_FINAL" == false ]]; then
-    start_stage "4/5: final_main.py (训练最终预测模型，V6 继承预训练权重)"
+    start_stage "4/5: final_main.py (训练最终预测模型，V6/V7 继承预训练权重)"
     if $PYTHON final_main.py "${VERSION_ARGS[@]}" "${SELECTION[@]}" 2>&1 | tee "$LOG_DIR/final_main.log"; then
         end_stage 0
     else

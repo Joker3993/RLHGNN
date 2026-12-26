@@ -1,4 +1,4 @@
-from rl_experiment import check_graph_signature, experiment_args, namespace
+from rl_experiment import FINETUNE_VERSIONS, check_graph_signature, experiment_args, namespace
 
 import argparse
 import os
@@ -49,7 +49,7 @@ def Final_test(args, seed):
     model = torch.load(model_path, map_location=device, weights_only=False)
     if getattr(model, "data_signature", None) != signature:
         raise ValueError("最终权重与图数据的训练切分不一致")
-    if getattr(args, "version", None) == "v6":
+    if getattr(args, "version", None) in FINETUNE_VERSIONS:
         from final_policy import final_policy
         # 使用与 A+B、C 完全相同的 PPO 权重，首次对独立测试集做选图。
         final_policy(args.dataset, fold, output_suffix=f"seed{seed}", version=args.version).main(

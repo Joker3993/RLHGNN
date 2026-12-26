@@ -24,7 +24,7 @@ from final_policy import final_policy
 from reward_table import build_or_load, table_fingerprint
 from rl_experiment import (
     CosineSchedule, data_signature, experiment_args, extract_features,
-    namespace, pretrain_path, routing_metrics, file_digest, SHARED_VERSIONS,
+    namespace, pretrain_path, routing_metrics, file_digest, SHARED_VERSIONS, FINETUNE_VERSIONS,
 )
 
 
@@ -424,7 +424,12 @@ if __name__ == '__main__':
     parser.add_argument("--no-cache", action="store_true", help="不读写磁盘缓存")
     parser.add_argument("--iterations", type=int, default=50)
     parser.add_argument("--steps", type=int, help="每轮采样步数，按 1024 向上取整")
+    parser.add_argument("--reuse-v6-pre", action="store_true",
+                        help="V7 使用同种子的 V6 共享 HGNN，保持初始权重一致")
     ARGS = experiment_args(parser)
+    if ARGS.reuse_v6_pre and ARGS.version != "v7":
+        parser.error("--reuse-v6-pre 只用于 V7")
+    pretrain_version = "v6" if ARGS.reuse_v6_pre else ARGS.version
     if ARGS.iterations < 1 or (ARGS.steps is not None and ARGS.steps < 1):
         parser.error("iterations and steps must be positive")
 
@@ -465,8 +470,8 @@ if __name__ == '__main__':
 
             signature = data_signature(eventlog, fold)
 
-            # V6 只在最终微调结束后才做测试集选图与评估。
-            split_names = ("train", "val") if ARGS.version == "v6" else ("train", "val", "test")
+            # 微调版本只在最终微调结束后才做测试集选图与评估。
+            split_names = ("train", "val") if ARGS.version in FINETUNE_VERSIONS else ("train", "val", "test")
             for type in split_names:
 
                 path2 = os.path.join(path, "part2") if type == "train" else path
@@ -497,9 +502,18 @@ if __name__ == '__main__':
 
             shared = ARGS.version in SHARED_VERSIONS
             choices = ["shared"] if shared else range(4)
-            model_paths = [pretrain_path(eventlog, seed, choice, fold, ARGS.version) for choice in choices]
+            model_paths = [pretrain_path(eventlog, seed, choice, fold, pretrain_version) for choice in choices]
+            if ARGS.version in FINETUNE_VERSIONS:
+                pretrain_digest = file_digest(model_paths[0])
+                if ARGS.reuse_v6_pre:
+                    manifest = f"graph_data/v6/{eventlog}_{fold}_seed{seed}/routing.json"
+                    if os.path.isfile(manifest):
+                        with open(manifest, encoding="utf8") as source:
+                            if json.load(source)["pretrain_digest"] != pretrain_digest:
+                                raise ValueError("共享权重与此前 V6 选图时使用的权重不匹配。")
             model_list = []
             for checkpoint in model_paths:
+                print(f"[PPO] 加载 {checkpoint}", flush=True)
                 evaluator = torch.load(checkpoint, map_location=device, weights_only=False)
                 if getattr(evaluator, "data_signature", None) != signature:
                     raise ValueError(f"预训练权重与当前数据不匹配，请重新预训练 {checkpoint}")
@@ -593,8 +607,25 @@ if __name__ == '__main__':
 
             train_env = PrefixGraphEnv(train_data, table=tables.get("train"))
 
+            # V7 只调整 PPO。观测、奖励、每轮采样步数和验证选优沿用 V6。
+            tuned = ARGS.version == "v7"
+            ppo_config = dict(
+                net_arch=[64, 64] if tuned else [256, 128, 64],
+                initial_lr=3e-4 if tuned else 1e-3,
+                batch_size=64 if tuned else 128,
+                n_epochs=5 if tuned else 3,
+                ent_coef=0.005 if tuned else 0.01,
+            )
+            print(f"[PPO] {ppo_config}", flush=True)
+            if tuned:
+                state_stats = {
+                    "samples": len(train_data),
+                    "unique_states": len({get_obs(d).tobytes() for d in train_data}),
+                    "single_event": sum(np.count_nonzero(d["activity"]) == 1 for d in train_data),
+                }
+                print(f"[PPO 训练集] {state_stats}", flush=True)
             policy_kwargs = dict(
-                net_arch=[256, 128, 64],
+                net_arch=ppo_config["net_arch"],
                 activation_fn=nn.ReLU,
                 normalize_images=False,
                 optimizer_class=optim.Adam,
@@ -619,15 +650,15 @@ if __name__ == '__main__':
             initial_steps = math.ceil(initial_steps / rollout) * rollout
             final_steps = math.ceil(final_steps / rollout) * rollout
             budget = initial_steps + (iterations - 1) * final_steps
-            learning_rate = CosineSchedule(budget, initial_steps)
+            learning_rate = CosineSchedule(budget, initial_steps, ppo_config["initial_lr"])
 
             model = PPO(
                 "MlpPolicy",
                 train_env,
                 learning_rate=learning_rate,
                 n_steps=rollout,
-                batch_size=128,
-                n_epochs=3,
+                batch_size=ppo_config["batch_size"],
+                n_epochs=ppo_config["n_epochs"],
                 # 一个 reward batch 内的 32 个 trace prefixes 相互独立，
                 # 其在 batch 中的先后位置仅为数据排列顺序，不存在前后 decision 的时序依赖，
                 # 故 gamma=gae_lambda=1.0，避免离 batch terminal reward 较远的 decision
@@ -635,15 +666,16 @@ if __name__ == '__main__':
                 gamma=1.0,
                 gae_lambda=1.0,
                 clip_range=0.2,
-                ent_coef=0.01,
+                ent_coef=ppo_config["ent_coef"],
                 vf_coef=0.5,
                 verbose=1,
                 device=device,
                 policy_kwargs=policy_kwargs,
             )
 
-            if ARGS.version == "v6":
-                model.pretrain_digest = file_digest(model_paths[0])
+            if ARGS.version in FINETUNE_VERSIONS:
+                model.pretrain_version = pretrain_version
+                model.pretrain_digest = pretrain_digest
             model.data_signature = signature
             model.experiment_version = ARGS.version or "v0"
             best_val_accuracy = -1.0
@@ -753,6 +785,10 @@ if __name__ == '__main__':
                             print(f"{action:^6} | {loss:^8.4f} | {acc:^8.4f} | {test_actions[action] * 100:^12.1f}%")
             else:
                 report["stage"] = "before_finetuning"
+                report["ppo_config"] = ppo_config
+                report["pretrain_version"] = pretrain_version
+                if tuned:
+                    report["train_states"] = state_stats
             with open(f"{model_dir}/routing_seed{seed}.json", "w", encoding="utf8") as out:
                 json.dump(report, out, indent=2)
 
