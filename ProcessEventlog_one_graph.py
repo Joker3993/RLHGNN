@@ -3,6 +3,7 @@ import dgl
 import warnings
 
 warnings.filterwarnings(action='ignore')
+import torch
 from utils import *
 import pickle
 import os

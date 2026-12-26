@@ -22,6 +22,8 @@ NC='\033[0m' # No Color
 # ---- 默认配置 ----
 PYTHON="python"
 CONDA_ENV=""
+VERSION_ARGS=()
+LOG_DIR=logs
 SKIP_DATA=false
 SKIP_PRE=false
 SKIP_ENV=false
@@ -37,6 +39,15 @@ while [[ $# -gt 0 ]]; do
             ;;
         -e|--conda-env)
             CONDA_ENV="$2"
+            shift 2
+            ;;
+        --version)
+            if [[ ! "${2:-}" =~ ^v[0-4]$ ]]; then
+                echo "Expected --version v0|v1|v2|v3|v4" >&2
+                exit 2
+            fi
+            VERSION_ARGS=(--version "$2")
+            LOG_DIR="logs/$2"
             shift 2
             ;;
         --skip-data)
@@ -64,6 +75,7 @@ while [[ $# -gt 0 ]]; do
             echo "选项:"
             echo "  -p, --python PATH     指定 Python 解释器路径 (默认: python)"
             echo "  -e, --conda-env NAME  激活指定 conda 环境"
+            echo "  --version v0..v4     PPO experiment version (stages 3-5)"
             echo "  --skip-data           跳过 data_process.py"
             echo "  --skip-pre            跳过 pre_main.py"
             echo "  --skip-env            跳过 env_train.py"
@@ -152,14 +164,14 @@ end_stage() {
 }
 
 # ---- 创建日志目录 ----
-mkdir -p logs
+mkdir -p "$LOG_DIR"
 
 # ============================================================
 # 步骤 1: data_process.py — 数据预处理
 # ============================================================
 if [[ "$SKIP_DATA" == false ]]; then
     start_stage "1/5: data_process.py (数据预处理)"
-    if $PYTHON data_process.py 2>&1 | tee "logs/data_process.log"; then
+    if $PYTHON data_process.py 2>&1 | tee "$LOG_DIR/data_process.log"; then
         end_stage 0
     else
         end_stage $?
@@ -176,7 +188,7 @@ fi
 # ============================================================
 if [[ "$SKIP_PRE" == false ]]; then
     start_stage "2/5: pre_main.py (预训练基础 GNN 模型)"
-    if $PYTHON pre_main.py 2>&1 | tee "logs/pre_main.log"; then
+    if $PYTHON pre_main.py 2>&1 | tee "$LOG_DIR/pre_main.log"; then
         end_stage 0
     else
         end_stage $?
@@ -189,11 +201,11 @@ else
 fi
 
 # ============================================================
-# 步骤 3: env_train.py — 训练 DQN 决策模型
+# 步骤 3: env_train.py — 训练 PPO 决策模型
 # ============================================================
 if [[ "$SKIP_ENV" == false ]]; then
-    start_stage "3/5: env_train.py (训练 DQN 决策模型)"
-    if $PYTHON env_train.py 2>&1 | tee "logs/env_train.log"; then
+    start_stage "3/5: env_train.py (训练 PPO 决策模型)"
+    if $PYTHON env_train.py "${VERSION_ARGS[@]}" 2>&1 | tee "$LOG_DIR/env_train.log"; then
         end_stage 0
     else
         end_stage $?
@@ -210,7 +222,7 @@ fi
 # ============================================================
 if [[ "$SKIP_FINAL" == false ]]; then
     start_stage "4/5: final_main.py (训练最终预测模型)"
-    if $PYTHON final_main.py 2>&1 | tee "logs/final_main.log"; then
+    if $PYTHON final_main.py "${VERSION_ARGS[@]}" 2>&1 | tee "$LOG_DIR/final_main.log"; then
         end_stage 0
     else
         end_stage $?
@@ -227,7 +239,7 @@ fi
 # ============================================================
 if [[ "$SKIP_METRICS" == false ]]; then
     start_stage "5/5: metrics_final.py (计算评估指标)"
-    if $PYTHON metrics_final.py 2>&1 | tee "logs/metrics_final.log"; then
+    if $PYTHON metrics_final.py "${VERSION_ARGS[@]}" 2>&1 | tee "$LOG_DIR/metrics_final.log"; then
         end_stage 0
     else
         end_stage $?
@@ -243,5 +255,5 @@ fi
 echo ""
 echo -e "${GREEN}========================================${NC}"
 echo -e "${GREEN}  🎉 流水线全部执行完毕！${NC}"
-echo -e "${GREEN}  各步骤日志保存在 logs/ 目录下${NC}"
+echo -e "${GREEN}  各步骤日志保存在 $LOG_DIR/ 目录下${NC}"
 echo -e "${GREEN}========================================${NC}"
