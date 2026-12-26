@@ -15,9 +15,11 @@ class MyDataset(DGLDataset):
                  force_reload=False,
                  verbose=False,
                  type=None,
-                 choice=None):
+                 choice=None,
+                 full_train=False):
         self.type = type
         self.choice = choice
+        self.full_train = full_train
         super(MyDataset, self).__init__(name=name,
                                         url=url,
                                         raw_dir=raw_dir,
@@ -34,7 +36,8 @@ class MyDataset(DGLDataset):
         self.Positive_graph, self.labels = self.load_graph(raw_dir_new)
 
     def load_graph(self, path):
-        root = path if self.type == "test" else os.path.join(path, "part1")
+        # 顶层 train/val 为 A+B/C，part1 下为 A 内的训练和早停划分。
+        root = path if self.full_train or self.type == "test" else os.path.join(path, "part1")
         Positive_graph_path = os.path.join(root, f"Positive_graph_{self.type}_choice_{self.choice}")
         Positive_graph, laebls_dict_1 = dgl.load_graphs(Positive_graph_path)
 

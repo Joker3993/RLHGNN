@@ -15,7 +15,7 @@ from torch.optim.lr_scheduler import LinearLR, SequentialLR, CosineAnnealingLR
 
 from MyDataset import MyDataset
 from utils import progress
-from rl_experiment import add_hgnn_arguments, data_signature, pretrain_path
+from rl_experiment import FULL_TRAIN_VERSIONS, add_hgnn_arguments, data_signature, pretrain_path
 
 from model.model import HeteroSAGE
 
@@ -177,6 +177,7 @@ class Tran:
             f"--------------------------------------第{self._fold}折开始 ， 方案 : {self._choice}-------------------------------------------")
 
         signature = data_signature(args.dataset)
+        full_train = self._version in FULL_TRAIN_VERSIONS
 
         def load_split(split):
             print(f"[HGNN] 正在加载 {split} 图数据", flush=True)
@@ -184,12 +185,16 @@ class Tran:
             if self._choice == "shared":
                 # 每个前缀的四张图各出现一次，训练时统一打乱，验证时均衡评估。
                 return torch.utils.data.ConcatDataset([
-                    MyDataset(name=name, type=split, choice=choice) for choice in range(4)
+                    MyDataset(name=name, type=split, choice=choice, full_train=full_train)
+                    for choice in range(4)
                 ])
             return MyDataset(name=name, type=split, choice=self._choice)
 
         dataset_train = load_split("train")
         dataset_val = load_split("val")
+        if full_train:
+            print(f"[V12 共享预训练] A+B={len(dataset_train) // 4} 个前缀 × 4 张图，"
+                  f"C={len(dataset_val) // 4} 个前缀 × 4 张图", flush=True)
         device = self.get_device(args.gpu)
 
         if device.type == 'cuda':
@@ -272,6 +277,8 @@ class Tran:
         model_path = pretrain_path(args.dataset, self._seed, self._choice, version=self._version)
         model_path.parent.mkdir(parents=True, exist_ok=True)
         best_model.data_signature = signature
+        if full_train:
+            best_model.pretrain_prefixes = len(dataset_train) // 4
         torch.save(best_model, model_path)
         print(f"Best epoch {best_epoch}, validation accuracy {best_val_acc:.4f}")
 

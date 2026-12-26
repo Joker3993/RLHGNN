@@ -57,8 +57,8 @@ while [[ $# -gt 0 ]]; do
             done
             ;;
         --version)
-            if [[ ! "${2:-}" =~ ^v[0-9]$ ]]; then
-                echo "Expected --version v0|v1|v2|v3|v4|v5|v6|v7|v8|v9" >&2
+            if [[ ! "${2:-}" =~ ^v([0-9]|12)$ ]]; then
+                echo "Expected --version v0..v9 or v12" >&2
                 exit 2
             fi
             VERSION_ARGS=(--version "$2")
@@ -95,7 +95,7 @@ while [[ $# -gt 0 ]]; do
             echo "选项:"
             echo "  -p, --python PATH     指定 Python 解释器路径 (默认: python)"
             echo "  -e, --conda-env NAME  激活指定 conda 环境"
-            echo "  --version v0..v9     PPO 实验版本（V7 调参，V8 加时间与历史，V9 再加拓扑）"
+            echo "  --version v0..v9|v12  V12 沿用 V9 的状态，预训练和 PPO 均使用 A+B"
             echo "  --datasets NAME ...  指定数据集"
             echo "  --seeds N ...        指定随机种子"
             echo "  --skip-data           跳过 data_process.py"
@@ -252,7 +252,7 @@ fi
 # 步骤 4: final_main.py — 训练最终预测模型
 # ============================================================
 if [[ "$SKIP_FINAL" == false ]]; then
-    start_stage "4/5: final_main.py (训练最终预测模型，V6–V9 继承预训练权重)"
+    start_stage "4/5: final_main.py (训练最终预测模型，V6–V9 和 V12 继承预训练权重)"
     if $PYTHON final_main.py "${VERSION_ARGS[@]}" "${SELECTION[@]}" 2>&1 | tee "$LOG_DIR/final_main.log"; then
         end_stage 0
     else

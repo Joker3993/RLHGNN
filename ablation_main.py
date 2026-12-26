@@ -356,7 +356,7 @@ if __name__ == '__main__':
 
                 parser.add_argument("--num-epochs", type=int, default=50, help="number of epoch")
 
-                parser.add_argument("--lr", type=float, default=0.0001, help="learning rate")
+                parser.add_argument("--lr", type=float, default=0.001, help="learning rate")
 
                 parser.add_argument("--batch-size", type=int, default=64, help="batch size")
 

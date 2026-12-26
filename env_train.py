@@ -25,7 +25,7 @@ from reward_table import build_or_load, table_fingerprint
 from rl_experiment import (
     CosineSchedule, data_signature, experiment_args, extract_features,
     namespace, pretrain_path, routing_metrics, file_digest, SHARED_VERSIONS, FINETUNE_VERSIONS,
-    TUNED_VERSIONS, load_prefix_samples,
+    FULL_TRAIN_VERSIONS, TUNED_VERSIONS, V6_REUSE_VERSIONS, load_prefix_samples,
 )
 
 
@@ -428,7 +428,7 @@ if __name__ == '__main__':
     parser.add_argument("--reuse-v6-pre", action="store_true",
                         help="V7–V9 使用同种子的 V6 共享 HGNN，保持初始权重一致")
     ARGS = experiment_args(parser)
-    if ARGS.reuse_v6_pre and ARGS.version not in TUNED_VERSIONS:
+    if ARGS.reuse_v6_pre and ARGS.version not in V6_REUSE_VERSIONS:
         parser.error("--reuse-v6-pre 只用于 V7–V9")
     pretrain_version = "v6" if ARGS.reuse_v6_pre else ARGS.version
     if ARGS.iterations < 1 or (ARGS.steps is not None and ARGS.steps < 1):
@@ -463,9 +463,11 @@ if __name__ == '__main__':
 
             # 微调版本只在最终微调结束后才做测试集选图与评估。
             split_names = ("train", "val") if ARGS.version in FINETUNE_VERSIONS else ("train", "val", "test")
+            full_train = ARGS.version in FULL_TRAIN_VERSIONS
             datasets = {}
             for split in split_names:
-                root = os.path.join(path, "part2") if split == "train" else path
+                # V12 在与共享 HGNN 相同的 A+B 上学选图，仍只用 C 选优。
+                root = os.path.join(path, "part2") if split == "train" and not full_train else path
                 datasets[split] = load_prefix_samples(root, fold, split, features_name, ARGS.version)
                 print(f"{split} 样本数：{len(datasets[split])}")
             train_data, val_data = datasets["train"], datasets["val"]
@@ -491,6 +493,8 @@ if __name__ == '__main__':
                 evaluator = torch.load(checkpoint, map_location=device, weights_only=False)
                 if getattr(evaluator, "data_signature", None) != signature:
                     raise ValueError(f"预训练权重与当前数据不匹配，请重新预训练 {checkpoint}")
+                if full_train and getattr(evaluator, "pretrain_prefixes", None) != len(train_data):
+                    raise ValueError(f"共享 HGNN 未覆盖相同数量的 A+B 前缀，请检查 {checkpoint}")
                 evaluator.eval().requires_grad_(False)
                 model_list.append(evaluator)
             if shared:
@@ -577,7 +581,7 @@ if __name__ == '__main__':
 
             train_env = PrefixGraphEnv(train_data, table=tables.get("train"))
 
-            # V8、V9 沿用 V7 超参数，只改变 PPO 的观测。
+            # V12 继续使用 V9 的 PPO 配置和状态特征。
             tuned = ARGS.version in TUNED_VERSIONS
             ppo_config = dict(
                 net_arch=[64, 64] if tuned else [256, 128, 64],
@@ -758,6 +762,8 @@ if __name__ == '__main__':
                 report["stage"] = "before_finetuning"
                 report["ppo_config"] = ppo_config
                 report["pretrain_version"] = pretrain_version
+                if full_train:
+                    report["pretrain_split"] = report["ppo_split"] = "A+B"
                 if tuned:
                     report["train_states"] = state_stats
             with open(f"{model_dir}/routing_seed{seed}.json", "w", encoding="utf8") as out:

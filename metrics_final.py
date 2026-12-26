@@ -1,6 +1,10 @@
-from rl_experiment import FINETUNE_VERSIONS, check_graph_signature, experiment_args, namespace
+from rl_experiment import (
+    FINETUNE_VERSIONS, SCRATCH_VERSIONS, check_graph_signature, experiment_args, final_graph_name, namespace,
+)
 
 import argparse
+import json
+from pathlib import Path
 import os
 import random
 import time
@@ -9,7 +13,7 @@ import numpy as np
 import torch
 from dgl.dataloading import GraphDataLoader
 from imblearn.metrics import geometric_mean_score
-from sklearn.metrics import precision_recall_fscore_support
+from sklearn.metrics import classification_report, precision_recall_fscore_support
 from utils import macro_ranking_scores
 from tqdm import tqdm
 
@@ -44,7 +48,7 @@ def Final_test(args, seed):
     result_file = os.path.join(result_path, f"{args.dataset}_seed{seed}.txt")
 
     path = f"final_train/{prefix}{args.dataset}/seed{seed}"
-    graph_name = f"{prefix}{args.dataset}_{fold}_seed{seed}"
+    graph_name = final_graph_name(args.dataset, fold, seed, getattr(args, "version", None))
     signature = check_graph_signature(args.dataset, graph_name)
     device = get_device(args.gpu)
     model_path = path + '/' + str(args.dataset) + f'_fold{fold}_seed{seed}' + '_model.pkl'
@@ -52,7 +56,15 @@ def Final_test(args, seed):
     model = torch.load(model_path, map_location=device, weights_only=False)
     if getattr(model, "data_signature", None) != signature:
         raise ValueError("最终权重与图数据的训练切分不一致")
-    if getattr(args, "version", None) in FINETUNE_VERSIONS:
+    if getattr(args, "version", None) in SCRATCH_VERSIONS:
+        # 直接读取已评估过的 V9 测试图，避免重新选图或改写 V9 文件。
+        root = Path("graph_data") / graph_name
+        routing = json.loads((root / "routing.json").read_text(encoding="utf8"))
+        if model.policy_digest != routing["policy_digest"]:
+            raise ValueError(f"V9 选图策略已变化，请使用训练 {args.version.upper()} 时对应的同一批选图数据。")
+        if not (root / "test_graphs").is_file():
+            raise FileNotFoundError(f"缺少 V9 测试图，请恢复对应的 {root / 'test_graphs'}")
+    elif getattr(args, "version", None) in FINETUNE_VERSIONS:
         from final_policy import final_policy
         # 使用与 A+B、C 完全相同的 PPO 权重，首次对独立测试集做选图。
         final_policy(args.dataset, fold, output_suffix=f"seed{seed}", version=args.version).main(
@@ -109,9 +121,12 @@ def evaluate_hgnn(model, dataset_test, device, batch_size, result_file):
         f"AUC={auc_score_macro:.4f} PRAUC={prauc_score_macro:.4f} AP={ap_macro:.4f} Gmean={g_mean:.4f}"
     )
     print(result_summary)
+    report = classification_report(Y_test_int, preds_a, digits=3, zero_division=0)
+    print(report)
 
     with open(result_file, "w", encoding="utf8") as output:
         print(result_summary, file=output)
+        output.write(report)
 
     return {
         "accuracy": accuracy,
@@ -146,7 +161,7 @@ def set_seed(seed):
     torch.backends.cudnn.benchmark = False
 
 if __name__ == '__main__':
-    ARGS = experiment_args()
+    ARGS = experiment_args(final_stage=True)
     seed_list = ARGS.seeds
     list_eventlog = ARGS.datasets
 

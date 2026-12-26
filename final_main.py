@@ -1,6 +1,6 @@
 from rl_experiment import (
-    FINETUNE_VERSIONS, TUNED_VERSIONS, add_hgnn_arguments, check_graph_signature,
-    experiment_args, file_digest, namespace, pretrain_path,
+    FINETUNE_VERSIONS, SCRATCH_VERSIONS, V6_REUSE_VERSIONS, add_hgnn_arguments, check_graph_signature,
+    experiment_args, file_digest, final_graph_name, namespace, pretrain_path,
 )
 from utils import progress
 from pathlib import Path
@@ -203,7 +203,8 @@ def train_val(args, seed):
     print(f"gpu: {args.gpu}")
 
     fold = 0
-    dataset_name = namespace(getattr(args, "version", None)) + args.dataset + "_" + str(fold) + f"_seed{seed}"
+    version = getattr(args, "version", None)
+    dataset_name = final_graph_name(args.dataset, fold, seed, version)
 
     print(
         f"--------------------------------------第{fold}折开始 -------------------------------------------")
@@ -211,9 +212,9 @@ def train_val(args, seed):
     signature = check_graph_signature(args.dataset, dataset_name)
     dataset_train = MyDataset(name=dataset_name, type="train")
     dataset_val = MyDataset(name=dataset_name, type="val")
-    finetune = getattr(args, "version", None) in FINETUNE_VERSIONS
+    finetune = version in FINETUNE_VERSIONS
     dataset_test = None
-    if not finetune:
+    if not finetune and version not in SCRATCH_VERSIONS:
         dataset_test = MyDataset(name=dataset_name, type="test")
 
     device = training_device(args.gpu)
@@ -222,7 +223,7 @@ def train_val(args, seed):
         # 恢复 PPO 计算奖励时使用的同一份共享模型，重新启用全部参数的梯度。
         metadata = json.loads((Path("graph_data") / dataset_name / "routing.json").read_text(encoding="utf8"))
         source_version = metadata.get("pretrain_version", args.version)
-        if source_version != args.version and not (args.version in TUNED_VERSIONS and source_version == "v6"):
+        if source_version != args.version and not (args.version in V6_REUSE_VERSIONS and source_version == "v6"):
             raise ValueError("选图记录中的预训练版本不匹配。")
         checkpoint = pretrain_path(args.dataset, seed, "shared", fold, source_version)
         if file_digest(checkpoint) != metadata["pretrain_digest"]:
@@ -241,6 +242,10 @@ def train_val(args, seed):
             fold=fold,
             num_layers=args.num_layers
         )
+        if version in SCRATCH_VERSIONS:
+            routing = Path("graph_data") / dataset_name / "routing.json"
+            model.policy_digest = json.loads(routing.read_text(encoding="utf8"))["policy_digest"]
+            print(f"[{version.upper()}] 复用 {dataset_name} 的选图，从零训练 HGNN | A+B={len(dataset_train)} | C={len(dataset_val)}", flush=True)
     print(f"hidden_dim: {model.hidden_dim}, dropout: {model.dropout.p}, num_layers: {model.num_layers}")
 
     path = Path("final_train") / namespace(getattr(args, "version", None)) / args.dataset / f"seed{seed}"
@@ -248,13 +253,17 @@ def train_val(args, seed):
 
 
 def fit_hgnn(args, seed, model, dataset_train, dataset_val, device, path, signature, *, dataset_test=None):
-    """沿用同一训练器。V6–V9 与固定图仅用验证集选优，测试留给独立评估脚本。"""
+    """沿用同一训练器。V6–V12 仅用验证集选优，测试留给独立评估脚本。"""
     fold = 0
     separate_test = dataset_test is None
     fixed_action = getattr(model, "fixed_action", None)
     if separate_test:
-        stage_name = (f"固定图 {fixed_action} 从零训练" if fixed_action is not None
-                      else f"{args.version.upper()} 微调")
+        if fixed_action is not None:
+            stage_name = f"固定图 {fixed_action} 从零训练"
+        elif args.version in SCRATCH_VERSIONS:
+            stage_name = f"{args.version.upper()} 从零训练"
+        else:
+            stage_name = f"{args.version.upper()} 微调"
     num_workers = 0 if os.name == 'nt' else min(args.num_workers, os.cpu_count() or 1)
     loader_kwargs = dict(num_workers=num_workers, pin_memory=device.type == 'cuda')
     if num_workers > 0:
@@ -373,7 +382,9 @@ def fit_hgnn(args, seed, model, dataset_train, dataset_val, device, path, signat
                               "dropout": model.dropout.p}
         if fixed_action is not None:
             summary.update(fixed_action=fixed_action, initialization="scratch")
-        summary_file = "finetune.json" if fixed_action is None else "training.json"
+        elif args.version in SCRATCH_VERSIONS:
+            summary.update(initialization="scratch", graph_version="v9", policy_digest=model.policy_digest)
+        summary_file = "training.json" if "initialization" in summary else "finetune.json"
         (path / summary_file).write_text(json.dumps(summary, indent=2), encoding="utf8")
         evaluation = "metrics_final.py" if fixed_action is None else "ablation_metrics.py"
         print(f"[{stage_name}后] Val Acc={val_accuracy:.4f}, Macro-F1={val_f1:.4f}, "
@@ -416,7 +427,7 @@ def set_seed(seed):
 if __name__ == '__main__':
 
 
-    ARGS, training_options = experiment_args(allow_training_options=True)
+    ARGS, training_options = experiment_args(allow_training_options=True, final_stage=True)
     if ARGS.version == "v5":
         print("V5 使用 PPO 评估时冻结的共享 HGNN，跳过最终重训。")
         raise SystemExit(0)
@@ -439,6 +450,8 @@ if __name__ == '__main__':
             else:
                 add_hgnn_arguments(parser, final_model=True)
                 add_training_arguments(parser, default_lr=1e-3)
+                if ARGS.version == "v11":
+                    parser.set_defaults(hidden_dim=128, num_layers=2, dropout=0.2, lr=5e-4)
             args = parser.parse_args(training_options)
             if args.num_epochs < 1 or args.lr <= 0:
                 parser.error("num-epochs and lr must be positive")

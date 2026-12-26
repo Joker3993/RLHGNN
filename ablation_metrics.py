@@ -8,7 +8,7 @@ import numpy as np
 import torch
 from dgl.dataloading import GraphDataLoader
 from imblearn.metrics import geometric_mean_score
-from sklearn.metrics import precision_recall_fscore_support
+from sklearn.metrics import classification_report, precision_recall_fscore_support
 from utils import macro_ranking_scores
 from torch import nn
 from tqdm import tqdm
@@ -104,9 +104,12 @@ def Final_test(args, seed, choice):
         f"AUC={auc_score_macro:.4f} PRAUC={prauc_score_macro:.4f} AP={ap_macro:.4f} Gmean={g_mean:.4f}"
     )
     print(result_summary)
+    report = classification_report(Y_test_int, preds_a, digits=3, zero_division=0)
+    print(report)
 
     outfile2.write(result_summary)
     outfile2.write('\n')
+    outfile2.write(report)
     outfile2.write('\n')
     outfile2.flush()
     outfile2.close()

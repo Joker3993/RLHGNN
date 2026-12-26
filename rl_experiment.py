@@ -20,9 +20,14 @@ AVAILABLE_DATASETS = DATASETS + ADDITIONAL_DATASETS
 ABLATION_ROOT = Path("ablation_exp") / "scratch"
 ABLATION_DATASETS = ["bpi13_closed_problems", "bpi13_problems", "p2p", *ADDITIONAL_DATASETS]
 SEEDS = [133, 188, 456, 789, 1666]
-HISTORY_VERSIONS = ("v8", "v9")
+FULL_TRAIN_VERSIONS = ("v12",)
+TOPOLOGY_VERSIONS = ("v9", *FULL_TRAIN_VERSIONS)
+HISTORY_VERSIONS = ("v8", *TOPOLOGY_VERSIONS)
 TUNED_VERSIONS = ("v7", *HISTORY_VERSIONS)
+# V6 只在 A 上预训练，不能用作全量预训练版本的初始权重。
+V6_REUSE_VERSIONS = ("v7", "v8", "v9")
 FINETUNE_VERSIONS = ("v6", *TUNED_VERSIONS)
+SCRATCH_VERSIONS = ("v10", "v11")
 SHARED_VERSIONS = ("v5", *FINETUNE_VERSIONS)
 VERSIONS = ["v0", "v1", "v2", "v3", "v4", *SHARED_VERSIONS]
 
@@ -34,16 +39,18 @@ def add_hgnn_arguments(parser, *, final_model):
     parser.add_argument("--num_layers", type=int, default=3 if final_model else 2, help="num_layers")
 
 
-def add_version_argument(parser):
-    parser.add_argument("--version", type=str.lower, choices=VERSIONS,
+def add_version_argument(parser, *, final_stage=False):
+    # V10、V11 只重训、评估最终 HGNN，不运行新的预训练或 PPO。
+    versions = [*VERSIONS, *SCRATCH_VERSIONS] if final_stage else VERSIONS
+    parser.add_argument("--version", type=str.lower, choices=versions,
                         help="Omit to use the original paths and baseline.")
 
 
-def experiment_args(parser=None, allow_training_options=False):
+def experiment_args(parser=None, allow_training_options=False, *, final_stage=False):
     if parser is None:
         parser = argparse.ArgumentParser()
     parser.allow_abbrev = False
-    add_version_argument(parser)
+    add_version_argument(parser, final_stage=final_stage)
     parser.add_argument("--datasets", nargs="+", choices=AVAILABLE_DATASETS, default=DATASETS)
     parser.add_argument("--seeds", nargs="+", type=int, default=SEEDS)
     if allow_training_options:
@@ -189,7 +196,7 @@ def extract_features(sample, version=None):
         features.extend(np.where(valid, sample["duration"], 0))
         features.extend([sample["start_duration"][-1], math.log1p(length),
                          math.log1p(distinct), (length - distinct) / length])
-    if version == "v9":
+    if version in TOPOLOGY_VERSIONS:
         features.extend(topology_features(activity))
     return features
 
@@ -227,6 +234,12 @@ def data_signature(dataset, fold=0):
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
     return digest.hexdigest()
+
+
+def final_graph_name(dataset, fold, seed, version):
+    # V10、V11 的输入来自同种子 V9，输出仍使用各自的版本目录。
+    source = "v9" if version in SCRATCH_VERSIONS else version
+    return f"{namespace(source)}{dataset}_{fold}_seed{seed}"
 
 
 def check_graph_signature(dataset, graph_name):
