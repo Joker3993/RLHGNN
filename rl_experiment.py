@@ -10,7 +10,7 @@ DATASETS = [
     "bpi12w_complete", "p2p", "bpi12_all_complete", "BPI2020_Prepaid",
 ]
 SEEDS = [133, 188, 456, 789, 1666]
-VERSIONS = ["v0", "v1"]
+VERSIONS = ["v0", "v1", "v2"]
 
 
 def experiment_args(parser=None):
@@ -75,4 +75,27 @@ def extract_features(sample, version=None):
         calculate_entropy(activity), longest,
         np.mean(duration), np.max(duration), np.min(duration),
     ]
+    if not baseline and version != "v1":
+        features.extend(repeat_features(activity))
     return features
+
+
+def repeat_features(activity):
+    """Distances are measured between successive occurrences of each activity."""
+    previous = {}
+    gaps = []
+    run = 0
+    for index, value in enumerate(activity):
+        if value in previous:
+            gaps.append(index - previous[value])
+        previous[value] = index
+        run = run + 1 if index and activity[index - 1] == value else 1
+
+    adjacent = gaps.count(1)
+    return [
+        len(gaps) / max(len(activity), 1),
+        adjacent, len(gaps) - adjacent,
+        np.mean(gaps) if gaps else 0, max(gaps, default=0),
+        np.count_nonzero(activity == activity[-1]) if len(activity) else 0,
+        run,
+    ]
