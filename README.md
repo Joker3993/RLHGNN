@@ -39,57 +39,14 @@ flowchart LR
 
 ## 2. Environment Setup
 
-### 2.1 Install Dependencies
-
-**推荐用一键脚本**（会自动检测 CUDA 版本、按正确顺序安装、并做环境自检）：
+For x86-64 Linux or WSL2 with Python 3.10, run one of the following from the project root:
 
 ```bash
-chmod +x setup_env.sh
-./setup_env.sh                  # 自动检测 CUDA；也可 --cuda cu118|cu121|cu124
+bash setup_env.sh cu121  # NVIDIA GPU
+bash setup_env.sh cpu    # CPU
 ```
 
-如果想手动安装，必须严格按下面的顺序，**版本不能改**：
-
-```bash
-# 1) 先装 torch，并锁定 CUDA 源（DGL 的 wheel 是针对特定 torch/CUDA 编译的）
-pip install torch==2.4.1 torchvision==0.19.1 \
-    --index-url https://download.pytorch.org/whl/cu121   # 按你的卡改成 cu118 / cu121 / cu124
-
-# 2) 再装 DGL。必须用官方 wheel 仓库（PyPI 上的 dgl 是 CPU 版），
-#    且必须 --no-deps，否则 pip 会把 torch 换成别的版本。
-pip install dgl==2.4.0 \
-    -f https://data.dgl.ai/wheels/torch-2.4/cu121/repo.html --no-deps
-
-# 3) 再装 torchdata（DGL 2.x 的硬依赖，版本要与 torch 对齐）
-pip install torchdata==0.9.0 --no-deps
-pip install urllib3 requests
-
-# 4) 最后装其余依赖
-pip install -r requirements.txt
-```
-
-> **Why these versions?** The upper bounds are enforced by the code and by upstream packages, not chosen arbitrarily:
-> - `torch<=2.4.0` — DGL 2.4.0's `setup.py` declares `install_requires=[..., "torch<=2.4.0"]`, and DGL publishes wheels only up to `torch-2.4`. A newer torch has no matching DGL wheel.
-> - `dgl>=2.0` — `model/model.py` calls `dgl.max_nodes(...)`, which only exists from DGL 2.0 (`dgl/readout.py`).
-> - `torch>=2.0` — `Pre_Train.py` / `final_main.py` use `torch.optim.NAdam`, added in torch 2.0.
-> - `pm4py<=2.7.12.2` and `imbalanced-learn<=0.12.4` — newer releases require Python>=3.11 / >=3.10, which excludes the Python 3.9 environment this project runs on.
-> - `numpy<2` — required by DGL 2.3.x and by the pinned pm4py / imbalanced-learn builds.
-> - `stable-baselines3==2.3.2` + `gymnasium==0.29.1` — the last pairing that stays on the gymnasium 0.29 API without pulling in newer behavioural changes.
-
-> **Note:** DGL must match the CUDA version of PyTorch. `pip install dgl` from PyPI installs a **CPU-only** build (PyPI's latest is 2.2.1), so the `-f https://data.dgl.ai/wheels/...` source is mandatory.
-
-### 2.2 Verify the Environment
-
-```bash
-python -c "import torch, dgl; print(torch.__version__, dgl.__version__, dgl.backend.is_cuda_available())"
-```
-
-`setup_env.sh` runs this check (plus API-level checks for every symbol the project imports) and exits non-zero on failure. If `import dgl` raises `ModuleNotFoundError` for `networkx` / `pydantic` / `psutil`, the DGL install lost its dependencies — run `pip install -r requirements.txt` again.
-
-### 2.3 Hardware Requirements
-
-- A **GPU** is required for training (scripts default to `cuda:0`; change it via the `--gpu` argument or the `get_device()` function in the code).
-- Running the full pipeline over all datasets × 5 seeds takes a long time; we recommend first validating the workflow on a small subset.
+See [Environment Setup](ENVIRONMENT.md) for the dependency list, Python 3.11 setup, and instructions for running the pipeline with the installed interpreter.
 
 ---
 
@@ -336,7 +293,29 @@ python prefix_group_metrics.py -d bpi12_all_complete -d bpi13_incidents
   `did_bootstrap.csv`, `action_distribution.csv` and `report.md`. Macro-F1 uses the dataset's full
   label set with `zero_division=0`. DiD = [RLHGNN − fixed]@Gx − [RLHGNN − fixed]@G1 with a
   case-level cluster bootstrap, so it directly tests "advantage concentrated on G3/G4".
+- Step 3 needs only numpy/pandas (no scipy/sklearn): the McNemar exact test is accumulated in log
+  space, and the Wilcoxon p is exact by sign enumeration for <=16 seeds (5 seeds = 32 sign patterns).
+  Per-prefix McNemar treats prefixes of one case as independent, so it is descriptive only — use the
+  case-clustered DiD interval for inference.
 - Outputs go to `exp2_repeat_groups/{prefix_index,preds,metrics}/`.
+- `python prefix_group_selftest.py` runs a CPU-only check of steps 1 and 3: it regenerates the
+  `activity`/`label` npy with the same procedure as `ProcessEventlog_one_graph.py` and verifies the
+  rebuilt manifest row by row (case order, left padding, truncation, label, group), that a shuffled
+  window is rejected, and that Acc/Macro-F1, McNemar, Wilcoxon, DiD and `report.md` match
+  independent reference implementations.
+- External baselines (MHG-Predictor / HiGPP / MiTFM) join the same comparison through
+  `baseline_group_metrics.py`; their export scripts live in each repository and write to
+  `preds_ext/` under the shared exp2 root. Each baseline repository also carries its own copy of
+  `baseline_group_common.py`, so it runs standalone without adding RLHGNN to `sys.path`;
+  `baseline_group_common.py` here is the single source, distributed with
+  `python sync_baseline_common.py` (verify with `--check`).
+  The exp2 root is auto-detected in every baseline script (`exp2_roots()` /
+  `default_root()`): `RLHGNN_ROOT` env var wins, then a `prefix_index/` folder copied into the
+  repository root (predictions then go to `<repo>/preds_ext/`), then the sibling
+  `../RLHGNN/exp2_repeat_groups`. Each repository has a short `EXPERIMENT2.md` with its own
+  commands, expected accuracy baselines and pitfalls. `python baseline_group_selftest.py`
+  covers it on CPU, including an assertion that the inlined G1–G4 rule stays identical to
+  `prefix_group_build.classify_window`.
 
 ---
 

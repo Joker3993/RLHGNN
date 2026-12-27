@@ -37,9 +37,27 @@ def record_time(start_time, eventlog, seed, version):
     print(f"seed {seed} ---Total training time: {total_training_time_hours:.3f} hours")
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
+    seed_list = [133, 188, 456, 789, 1666]
+    # seed_list = [789, 1666]
 
-    args, options = experiment_args(allow_training_options=True)
+    list_eventlog = [
+        'bpi13_closed_problems',
+        'bpi13_problems',
+        'OTC',
+        'bpi13_incidents',
+        'bpi12w_complete',
+        'p2p',
+        'bpi12_all_complete',
+        'BPI2020_Prepaid',
+        # 'Sepsis_Cases',
+        # 'BPI2020_International_Declarations',
+    ]
+    version = 'v12'
+
+    args, options = experiment_args(
+        datasets=list_eventlog, seeds=seed_list, version=version, allow_training_options=True
+    )
     for eventlog in args.datasets:
         for seed in args.seeds:
             start_total = time.perf_counter()

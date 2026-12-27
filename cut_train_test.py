@@ -1,5 +1,6 @@
 # 导入所需的库
 import gzip
+from pathlib import Path
 
 import pandas as pd
 
@@ -107,27 +108,39 @@ def cut_csv():
     train.to_csv(f"{output_dir}/{event_name}_kfoldcv_0_train.csv", index=False)
     test.to_csv(f"{output_dir}/{event_name}_kfoldcv_0_test.csv", index=False)
 
-
+def xes_to_csv(event_name):
+    folder = Path("train_test_data") / event_name
+    event_log = pm4py.read_xes(str(folder / f"{event_name}.xes.gz"))
+    df = pm4py.convert_to_dataframe(event_log)
+    df = df.rename(columns={
+        "case:concept:name": "case",
+        "concept:name": "activity",
+        "time:timestamp": "timestamp",
+    })
+    df.to_csv(folder / f"{event_name}.csv", index=False, encoding="utf-8")
 
 
 if __name__ == '__main__':
     """切分数据集, 按案例数量切分前80%为训练集，后20%为测试集.不含验证集的划分"""
     list_event = [
-        'bpi13_closed_problems',
-        "bpi12_all_complete",
-        "bpi12w_complete",
-        'bpi13_incidents',
-        'bpi13_problems',
-        'BPI2020_Prepaid',
-        'OTC',
-        'p2p',
-        # 'TestDatasetSmall'
+        # 'bpi13_closed_problems',
+        # "bpi12_all_complete",
+        # "bpi12w_complete",
+        # 'bpi13_incidents',
+        # 'bpi13_problems',
+        # 'BPI2020_Prepaid',
+        # 'OTC',
+        # 'p2p',
+        "Sepsis_Cases",
+        "BPI2020_Travel_Permit",
+        "BPI2020_International_Declarations"
     ]
 
     for eventlog in tqdm(list_event):
 
         event_name = eventlog
         cut_csv()
+        # xes_to_csv(event_name)
 
         print(f"\n{eventlog}完成切分")
 

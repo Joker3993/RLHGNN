@@ -1,0 +1,11 @@
+# Install the matching PyTorch, torchvision and DGL wheels via setup_env.sh.
+numpy==1.26.4
+pandas==2.2.3
+scipy==1.13.1
+scikit-learn==1.5.2
+imbalanced-learn==0.12.4
+pm4py==2.7.12.2
+gymnasium==0.29.1
+stable-baselines3==2.3.2
+matplotlib==3.9.4
+tqdm==4.67.1

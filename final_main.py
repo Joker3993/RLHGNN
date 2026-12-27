@@ -425,17 +425,32 @@ def set_seed(seed):
 
 
 if __name__ == '__main__':
+    # seed_list = [133, 188, 456, 789, 1666]
+    seed_list = [133, 188, 456]
 
+    list_eventlog = [
+        # 'bpi13_closed_problems',
+        # 'bpi13_problems',
+        # 'OTC',
+        # 'bpi13_incidents',
+        # 'bpi12w_complete',
+        # 'p2p',
+        # 'bpi12_all_complete',
+        # 'BPI2020_Prepaid',
+        'Sepsis_Cases',
+        # 'BPI2020_International_Declarations',
+    ]
+    version = 'v12'
 
-    ARGS, training_options = experiment_args(allow_training_options=True, final_stage=True)
+    ARGS, training_options = experiment_args(
+        datasets=list_eventlog, seeds=seed_list, version=version, allow_training_options=True, final_stage=True
+    )
     if ARGS.version == "v5":
         print("V5 使用 PPO 评估时冻结的共享 HGNN，跳过最终重训。")
         raise SystemExit(0)
-    seed_list = ARGS.seeds
-    list_eventlog = ARGS.datasets
 
-    for eventlog in list_eventlog:
-        for seed in seed_list:
+    for eventlog in ARGS.datasets:
+        for seed in ARGS.seeds:
             set_seed(seed)
             print(f"seed:  {seed}--------------开始-记录时间------------")
 

@@ -413,6 +413,23 @@ def verify_reward_table(tables, model_list, device, features_name, splits, k=Non
 
 
 if __name__ == '__main__':
+    seed_list = [133, 188, 456, 789, 1666]
+    # seed_list = [789, 1666]
+
+    list_eventlog = [
+        'bpi13_closed_problems',
+        'bpi13_problems',
+        'OTC',
+        'bpi13_incidents',
+        'bpi12w_complete',
+        'p2p',
+        'bpi12_all_complete',
+        'BPI2020_Prepaid',
+        # 'Sepsis_Cases',
+        # 'BPI2020_International_Declarations',
+    ]
+    version = 'v12'
+
     parser = argparse.ArgumentParser(add_help=True)
     parser.add_argument("--legacy-reward", action="store_true",
                         help="关闭 reward 表，走原始的逐步 GNN 前向（逐位对照 / 兜底用）")
@@ -427,7 +444,7 @@ if __name__ == '__main__':
     parser.add_argument("--steps", type=int, help="每轮采样步数，按 1024 向上取整")
     parser.add_argument("--reuse-v6-pre", action="store_true",
                         help="V7–V9 使用同种子的 V6 共享 HGNN，保持初始权重一致")
-    ARGS = experiment_args(parser)
+    ARGS = experiment_args(parser, datasets=list_eventlog, seeds=seed_list, version=version)
     if ARGS.reuse_v6_pre and ARGS.version not in V6_REUSE_VERSIONS:
         parser.error("--reuse-v6-pre 只用于 V7–V9")
     pretrain_version = "v6" if ARGS.reuse_v6_pre else ARGS.version
@@ -436,12 +453,10 @@ if __name__ == '__main__':
 
     if ARGS.verify_sample is not None and ARGS.verify_sample < 1:
         parser.error("--verify-sample must be positive")
-    seed_list = ARGS.seeds
-    list_eventlog = ARGS.datasets
     print(f"PPO version: {ARGS.version or 'v0'}")
 
-    for eventlog in list_eventlog:
-        for seed in seed_list:
+    for eventlog in ARGS.datasets:
+        for seed in ARGS.seeds:
 
             print(f"--------------开始-记录时间------------")
             start_total = time.perf_counter()

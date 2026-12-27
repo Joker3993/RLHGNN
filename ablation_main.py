@@ -333,13 +333,29 @@ def set_seed(seed):
 
 
 if __name__ == '__main__':
+    seed_list = [133, 188, 456, 789, 1666]
+    # seed_list = [789, 1666]
 
-    selection, training_options = ablation_parser().parse_known_args()
-    seed_list = selection.seeds
-    list_eventlog = selection.datasets
+    list_eventlog = [
+        'bpi13_closed_problems',
+        'bpi13_problems',
+        'OTC',
+        'bpi13_incidents',
+        'bpi12w_complete',
+        'p2p',
+        'bpi12_all_complete',
+        'BPI2020_Prepaid',
+        # 'Sepsis_Cases',
+        # 'BPI2020_International_Declarations',
+    ]
+    action_list = [0, 1, 2, 3]
 
-    for eventlog in list_eventlog:
-        for seed in seed_list:
+    selection, training_options = ablation_parser(
+        datasets=list_eventlog, seeds=seed_list, actions=action_list
+    ).parse_known_args()
+
+    for eventlog in selection.datasets:
+        for seed in selection.seeds:
 
             for i in selection.actions:
                 set_seed(seed)

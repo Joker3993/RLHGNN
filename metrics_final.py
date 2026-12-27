@@ -161,12 +161,28 @@ def set_seed(seed):
     torch.backends.cudnn.benchmark = False
 
 if __name__ == '__main__':
-    ARGS = experiment_args(final_stage=True)
+    # seed_list = [133, 188, 456, 789, 1666]
+    seed_list = [133, 188, 456]
+
+    list_eventlog = [
+        # 'bpi13_closed_problems',
+        # 'bpi13_problems',
+        # 'OTC',
+        # 'bpi13_incidents',
+        # 'bpi12w_complete',
+        # 'p2p',
+        # 'bpi12_all_complete',
+        # 'BPI2020_Prepaid',
+        'Sepsis_Cases',
+        # 'BPI2020_International_Declarations',
+    ]
+    version = 'v12'
+
+    ARGS = experiment_args(datasets=list_eventlog, seeds=seed_list, version=version, final_stage=True)
     seed_list = ARGS.seeds
-    list_eventlog = ARGS.datasets
 
     fold=0
-    for eventlog in tqdm(list_eventlog):
+    for eventlog in tqdm(ARGS.datasets):
         accuracies = []
         macro_f1s = []
 

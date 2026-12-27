@@ -39,30 +39,31 @@ def add_hgnn_arguments(parser, *, final_model):
     parser.add_argument("--num_layers", type=int, default=3 if final_model else 2, help="num_layers")
 
 
-def add_version_argument(parser, *, final_stage=False):
+def add_version_argument(parser, *, final_stage=False, default=None):
     # V10、V11 只重训、评估最终 HGNN，不运行新的预训练或 PPO。
     versions = [*VERSIONS, *SCRATCH_VERSIONS] if final_stage else VERSIONS
-    parser.add_argument("--version", type=str.lower, choices=versions,
-                        help="Omit to use the original paths and baseline.")
+    parser.add_argument("--version", type=str.lower, choices=versions, default=default,
+                        help="实验版本，默认使用当前脚本的设置")
 
 
-def experiment_args(parser=None, allow_training_options=False, *, final_stage=False):
+def experiment_args(parser=None, allow_training_options=False, *, final_stage=False,
+                    datasets=DATASETS, seeds=SEEDS, version=None):
     if parser is None:
         parser = argparse.ArgumentParser()
     parser.allow_abbrev = False
-    add_version_argument(parser, final_stage=final_stage)
-    parser.add_argument("--datasets", nargs="+", choices=AVAILABLE_DATASETS, default=DATASETS)
-    parser.add_argument("--seeds", nargs="+", type=int, default=SEEDS)
+    add_version_argument(parser, final_stage=final_stage, default=version)
+    parser.add_argument("--datasets", nargs="+", choices=AVAILABLE_DATASETS, default=datasets)
+    parser.add_argument("--seeds", nargs="+", type=int, default=seeds)
     if allow_training_options:
         return parser.parse_known_args()
     return parser.parse_args()
 
 
-def ablation_parser():
+def ablation_parser(*, datasets=ABLATION_DATASETS, seeds=(133, 188, 456), actions=range(4)):
     parser = argparse.ArgumentParser(description="固定图 HGNN 从零训练对照", allow_abbrev=False)
-    parser.add_argument("--datasets", nargs="+", choices=AVAILABLE_DATASETS, default=ABLATION_DATASETS)
-    parser.add_argument("--seeds", nargs="+", type=int, default=[133, 188, 456])
-    parser.add_argument("--actions", nargs="+", type=int, choices=range(4), default=list(range(4)))
+    parser.add_argument("--datasets", nargs="+", choices=AVAILABLE_DATASETS, default=datasets)
+    parser.add_argument("--seeds", nargs="+", type=int, default=list(seeds))
+    parser.add_argument("--actions", nargs="+", type=int, choices=range(4), default=list(actions))
     return parser
 
 

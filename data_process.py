@@ -63,8 +63,22 @@ def save_dataset(dataset, parts, frames, columns, config):
     marker.write_text("case-temporal-v1", encoding="utf8")
 
 
-if __name__ == "__main__":
-    for dataset in experiment_args().datasets:
+if __name__ == '__main__':
+    list_eventlog = [
+        'bpi13_closed_problems',
+        'bpi13_problems',
+        'OTC',
+        'bpi13_incidents',
+        'bpi12w_complete',
+        'p2p',
+        'bpi12_all_complete',
+        'BPI2020_Prepaid',
+        # 'Sepsis_Cases',
+        # 'BPI2020_International_Declarations',
+    ]
+
+    args = experiment_args(datasets=list_eventlog)
+    for dataset in args.datasets:
         start = perf_counter()
         print(f"[预处理] 开始读取 {dataset}", flush=True)
         save_dataset(dataset, *PreProcess(dataset).prepare())
